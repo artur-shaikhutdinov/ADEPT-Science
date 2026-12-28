@@ -666,6 +666,27 @@ export class HarnessManager {
     return { downgradedSessions, revokedApprovals };
   }
 
+  /**
+   * Called once on project open (after acquiring the writer lock). No live turn exists yet, so any plan still marked
+   * `executing` in the journal was interrupted by a hard host crash; transition it to `aborted` (clearing its approval
+   * scope) so it is never stuck forever.
+   */
+  reconcileExecutingPlans(): void {
+    for (const plan of this.project.plans.values()) {
+      if (plan.status !== "executing") continue;
+      this.project.commit({
+        requestId: `reconcile/plan/${plan.planId}/rev-${plan.revision ?? 1}/aborted`,
+        type: "PlanDecided",
+        data: {
+          planId: plan.planId,
+          decision: "aborted",
+          decidedAt: new Date().toISOString(),
+          reason: "The host stopped while this plan was executing; review or revise it before running again",
+        },
+      });
+    }
+  }
+
   onEvent(fn: (ev: NormalizedTurnEvent) => void): () => void {
     this.eventListeners.add(fn);
     return () => this.eventListeners.delete(fn);

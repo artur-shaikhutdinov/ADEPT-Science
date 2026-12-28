@@ -83,7 +83,6 @@ import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
 import { normalizeRootKey, ProjectRegistryStore } from "./project-registry.ts";
 import { ProjectTrustStore } from "./project-trust.ts";
 import { TerminalManager } from "./terminal.ts";
-import { StreamHub } from "./stream-hub.ts";
 import { ThreadStore } from "./threads.ts";
 import { createLoopbackWsServer, MAX_FRAME_BYTES, PRE_AUTH_MAX_FRAME_BYTES, type WsPeer } from "./ws.ts";
 import { sessionTokenMatches } from "./session-token.ts";
@@ -948,6 +947,7 @@ export class HostServer {
       onQueuedTurnStarted: turn => threads.saveMessage(turn),
       onTurnEnded: turn => threads.saveAnswer(turn),
     });
+    harness.reconcileExecutingPlans();
     const terminals = new TerminalManager(project.projectId, resolved);
     const jobs = new LogJobs(project.dir);
 
@@ -983,7 +983,6 @@ export class HostServer {
       }
     });
     const unsubHarnessEvent = harness.onEvent(tellEventSubs);
-    const streams = new StreamHub(project.dir);
     const unsubHarnessWire = harness.onWire(rec => {
       for (const fn of harnessWireSubs.values()) {
         try {
@@ -1014,7 +1013,6 @@ export class HostServer {
       supervisor,
       harness,
       terminals,
-      streams,
       threads,
       jobs,
       demoBusy: false,
@@ -1056,7 +1054,6 @@ export class HostServer {
     rt.terminalSubs.clear();
     rt.terminals.closeAll();
     await rt.harness.closeAll();
-    await rt.streams.close();
     rt.project.close();
     this.projects.delete(rt.projectId);
     this.rootToId.delete(this.normalizeRootKey(rt.root));
@@ -1192,7 +1189,6 @@ export class HostServer {
       const notClosed = (error: unknown) =>
         logFailure("PROJECT_NOT_CLOSED", `${rt.root} at the end of the host`, error);
       await rt.harness.closeAll().catch(notClosed);
-      await rt.streams.close().catch(notClosed);
       try {
         rt.project.close();
       } catch (error) {

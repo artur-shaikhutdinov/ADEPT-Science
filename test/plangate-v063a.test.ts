@@ -900,3 +900,93 @@ test("V-06.3-A.2 P1: revised pending plan can be approved and executed with exac
     }
   }
 });
+
+test("V-06.3-A: plan stuck in executing after hard host crash is reconciled to aborted on project reopen (#208)", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-plan-reconcile-"));
+  const hostDir = path.join(base, "host");
+  const projDir = path.join(base, "project");
+  fs.mkdirSync(projDir, { recursive: true });
+  try {
+    // Seed a journal with a plan stuck in `executing` (as if the host crashed mid-turn)
+    const p = new Project(projDir);
+    const planId = "plan-stuck-1";
+    p.commit({
+      requestId: "seed/plan/propose",
+      type: "PlanProposed",
+      data: {
+        plan: {
+          planId,
+          projectId: p.projectId,
+          sessionId: "sess-crashed",
+          threadId: "thread-crashed",
+          turnId: "turn-plan",
+          taskId: "task-crashed",
+          taskPrompt: "Run experiment",
+          status: "pending",
+          revision: 1,
+          summary: "Crashed plan",
+          steps: [{ id: "1", title: "Step 1", mutating: true }],
+        },
+      },
+    });
+    p.commit({
+      requestId: "seed/plan/approve",
+      type: "PlanDecided",
+      data: {
+        planId,
+        decision: "approved",
+        decidedAt: new Date().toISOString(),
+        approvalScope: {
+          planId,
+          planDigest: "a".repeat(64),
+          taskId: "task-crashed",
+          taskPromptDigest: "b".repeat(64),
+          sessionId: "sess-crashed",
+          profileId: "acp:mock",
+          permissionMode: "supervised",
+          approvedAt: new Date().toISOString(),
+          approvedBy: "researcher",
+        },
+      },
+    });
+    p.commit({
+      requestId: "seed/plan/exec",
+      type: "PlanDecided",
+      data: {
+        planId,
+        decision: "executing",
+        decidedAt: new Date().toISOString(),
+      },
+    });
+    p.close();
+
+    // First reopen via HostServer must reconcile the stuck executing plan to aborted
+    const server1 = new HostServer(hostDir);
+    await server1.listen();
+    let seqAfterFirst = 0;
+    try {
+      const rt = server1.openProject(projDir);
+      const reconciled = rt.project.plans.get(planId);
+      assert.ok(reconciled);
+      assert.equal(reconciled.status, "aborted");
+      assert.equal(reconciled.approvalScope, undefined);
+      assert.match(reconciled.reason ?? "", /host stopped/i);
+      seqAfterFirst = rt.project.events.length;
+    } finally {
+      await server1.close();
+    }
+
+    // Second reopen must be idempotent (no duplicate PlanDecided event)
+    const server2 = new HostServer(hostDir);
+    await server2.listen();
+    try {
+      const rt = server2.openProject(projDir);
+      assert.equal(rt.project.plans.get(planId)?.status, "aborted");
+      assert.equal(rt.project.events.length, seqAfterFirst);
+    } finally {
+      await server2.close();
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

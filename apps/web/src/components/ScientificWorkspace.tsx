@@ -1440,6 +1440,11 @@ function Rows({ table, token, t, rpc, apply, params }: RowsProps) {
       <div data-testid="matched-rows" data-count={table.counts.matched ?? 0}>
         <Fields data={table.counts} />
       </div>
+      {(table.counts.matched ?? 0) === 0 && (
+        <div className="muted" data-testid="comparison-no-matches">
+          {t("stand.noMatchedRows")}
+        </div>
+      )}
       {params?.time && (
         <div className="sc-row">
           <input type="number" placeholder={t("stand.rowA")} value={a} onChange={e => setA(e.target.value)} />

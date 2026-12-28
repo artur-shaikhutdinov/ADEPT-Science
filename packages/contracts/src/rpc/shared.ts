@@ -101,7 +101,7 @@ export const unsubscribe = returns<{ unsubscribed: boolean }>()({
   params: z.object({
     /** Empty counts as left out. */
     streamId: optional(text("streamId")),
-    /** The name of the same ID in the answer of `stream.subscribe`. Only used without a `streamId`. */
+    /** Legacy alias for `streamId`. Only used without a `streamId`. */
     subscriptionId: optional(text("subscriptionId")),
   }),
   errors: [],

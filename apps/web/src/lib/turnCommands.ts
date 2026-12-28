@@ -70,8 +70,27 @@ export function turnCommands(window: TurnWindow & { dispatch: Dispatcher["dispat
     retry: ({ prompt, mode }: NonNullable<ThreadMessageItem["retryContext"]>) => runShownChat(prompt, mode, false),
 
     cancel: async () => {
-      const sessionId = shownSession();
-      if (sessionId) await dispatch(({ send }) => send("harness.turn.cancel", { sessionId }), quiet);
+      const chat = shownChat();
+      if (!chat) return;
+      const activeTurn = registry.getActiveTurn(chat.projectId, chat.threadId);
+      if (activeTurn) activeTurn.cancelRequested = true;
+      const immediate = shownSession();
+      if (immediate) {
+        await dispatch(({ send }) => send("harness.turn.cancel", { sessionId: immediate }), {
+          ...quiet,
+          project: chat.projectId,
+        });
+        return;
+      }
+      const begun = activeTurn?.begun;
+      if (!begun) return;
+      await dispatch(
+        async ({ send }) => {
+          const sessionId = await begun;
+          if (sessionId) await send("harness.turn.cancel", { sessionId });
+        },
+        { ...quiet, project: chat.projectId },
+      );
     },
 
     /**

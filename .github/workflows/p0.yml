@@ -32,7 +32,7 @@ jobs:
       - run: pnpm test
       - name: Install Linux packaging and virtual display dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 xvfb libwebkit2gtk-4.1-dev
+        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 xvfb
       - run: pnpm package
       - name: Configure Chromium's packaged sandbox helper on the ephemeral runner
         if: runner.os == 'Linux'
@@ -45,31 +45,9 @@ jobs:
       - name: Measure the packaged Linux desktop
         if: runner.os == 'Linux'
         run: xvfb-run -a pnpm bench
-      - name: Build the Rust system-WebView comparator
-        id: webview_build
-        continue-on-error: true
-        run: cargo build --locked --manifest-path comparison/Cargo.toml --release
-      - name: Compare the same timeline and input workload
-        id: webview_native
-        if: runner.os != 'Linux' && steps.webview_build.outcome == 'success'
-        continue-on-error: true
-        run: node scripts/bench.mjs --webview
-      - name: Compare the same timeline on WebKitGTK
-        id: webview_linux
-        if: runner.os == 'Linux' && steps.webview_build.outcome == 'success'
-        continue-on-error: true
-        run: xvfb-run -a node scripts/bench.mjs --webview
-      - name: Surface comparator failures
-        if: steps.webview_build.outcome == 'failure' || steps.webview_native.outcome == 'failure' || steps.webview_linux.outcome == 'failure'
-        run: echo "::warning::The experimental WebView comparator failed. Check the step log and measurements artifact. Electron is the P0 qualification host."
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: p0-${{ matrix.os }}-${{ github.sha }}
           path: release/*measurements.json
           if-no-files-found: warn
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows' && always() && hashFiles('comparison/target/release/adept-webview.exe') != ''
-        with:
-          name: windows-webview-comparator-${{ github.sha }}
-          path: comparison/target/release/adept-webview.exe

@@ -21,6 +21,8 @@ export type ActiveTurnRecord = {
   awaited: boolean;
   /** The host has said so. */
   ended?: boolean;
+  /** The user clicked Stop while the session was still starting. */
+  cancelRequested?: boolean;
 };
 
 export const answerCardId = (turnId: string) => `turn-${turnId}`;

@@ -97,7 +97,9 @@ export async function runTurn(
       // `sendTurn` goes on at once, so the host gets this turn before a message that waits for it.
       setBegun(sessionId);
     };
-    const result = await sendTurn(command, registry, threadId, agent, message, begins, request.approved);
+    const result = await sendTurn(command, registry, threadId, agent, message, begins, request.approved, () =>
+      Boolean(activeTurn.cancelRequested),
+    );
     const elapsedMs = Date.now() - startedAt;
     const { from, to } = result.fallbackNotice ?? {};
     if (from && to) setNotice(t("center.autoFallbackNotice", { from, to }), projectId);

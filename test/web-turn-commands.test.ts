@@ -340,3 +340,33 @@ test("a plan of another agent is refused with a text that says why, and another 
     ["no answer", "A"],
   ]);
 });
+
+test("clicking Stop while the first session is starting cancels without sending harness.turn.send (#208)", async () => {
+  const w = composer();
+  const sending = w.commands.send();
+  const [startReq] = await w.requests();
+  assert.equal(startReq.method, "harness.session.start");
+  // User clicks Stop before session.start resolves
+  const cancelling = w.commands.cancel();
+  startReq.ok({ sessionId: "s-first" });
+  await Promise.all([sending, cancelling]);
+  const methods = (await w.requests()).map(r => r.method);
+  assert.deepEqual(methods, ["harness.session.start"]);
+  const answer = itemsOf("A", CHAT)?.find(it => it.kind === "assistant");
+  assert.equal(answer?.status, "cancelled");
+});
+
+test("clicking Stop after begun resolves sends harness.turn.cancel even if sessionId was initially empty (#208)", async () => {
+  const w = composer();
+  const { promise: begun, resolve: setBegun } = Promise.withResolvers<string | null>();
+  w.registry.setActiveTurn(runningTurn("A", CHAT, { sessionId: "", begun }));
+  const cancelling = w.commands.cancel();
+  setBegun("s-late");
+  const [cancelReq] = await w.requests();
+  assert.deepEqual(
+    [cancelReq.method, cancelReq.params, cancelReq.meta],
+    ["harness.turn.cancel", { sessionId: "s-late" }, { projectId: "A" }],
+  );
+  cancelReq.ok({ cancelled: true });
+  await cancelling;
+});

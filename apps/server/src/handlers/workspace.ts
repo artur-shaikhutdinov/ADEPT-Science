@@ -1,11 +1,11 @@
-// The files, git state, terminals and output streams of an open project: `workspace.*`, `terminal.*`, `stream.*`.
+// The files, git state and terminals of an open project: `workspace.*`, `terminal.*`.
 import { randomUUID } from "node:crypto";
 import type { TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
 import type { GitSandboxProbeResult } from "../../../../packages/execution/src/index.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "../workspace.ts";
 import { unsubscribe, type ProjectHost, type RpcHandlers } from "./shared.ts";
 
-export type WorkspaceHost = ProjectHost<"root" | "trusted" | "terminals" | "terminalSubs" | "streams"> & {
+export type WorkspaceHost = ProjectHost<"root" | "trusted" | "terminals" | "terminalSubs"> & {
   gitSandboxProbe?: () => GitSandboxProbeResult;
 };
 
@@ -62,26 +62,6 @@ export function workspaceHandlers(host: WorkspaceHost) {
         return { streamId, ...initial };
       },
       "terminal.unsubscribe": unsubscribe,
-
-      // --- Out-of-Journal StreamHub (T3 CommandOutputHub pattern) ---
-      "stream.read": ({ projectId, streamId, maxChars }) =>
-        host.requireProject(projectId).streams.readTail(streamId, maxChars ?? undefined),
-      "stream.subscribe": ({ projectId, streamId, maxChars }, { conn }) => {
-        const rt = host.requireProject(projectId);
-        const subscriptionId = randomUUID();
-        const unsub = rt.streams.subscribe(streamId, ev => {
-          conn.send({
-            kind: "evt",
-            streamId: subscriptionId,
-            topic: "stream.chunk",
-            provisional: true,
-            payload: ev,
-          });
-        });
-        conn.cleanups.set(subscriptionId, unsub);
-        return { subscriptionId, ...rt.streams.readTail(streamId, maxChars ?? undefined) };
-      },
-      "stream.unsubscribe": unsubscribe,
     } satisfies Partial<RpcHandlers>,
   };
 }

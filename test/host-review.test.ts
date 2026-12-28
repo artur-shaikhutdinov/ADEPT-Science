@@ -1069,3 +1069,139 @@ test("review.record, review.objection.decide and review.submit: their own reques
   assert.deepEqual([last?.requestId, last?.data.attempt], ["decide-R1", "R1"]);
   assert.deepEqual(receipt, await call("journal.receipt", { requestId: "decide-R1" }));
 });
+
+test("review.submit fails closed on results with zero checks, accepts after a passing verification, and still allows rejection (#208)", async t => {
+  let seededSource = "";
+  let seededEnv = "";
+  const { call, send, projectId } = await reviewHost(t, p => {
+    seedResults(p);
+    const target = p.target!;
+    const source = p.put(Buffer.from("print(1)"));
+    const environment = p.json({ runtime: "test" });
+    seededSource = source;
+    seededEnv = environment;
+    p.commit({
+      requestId: "nochecks/run",
+      type: "RunRequested",
+      data: { attempt: "NO_CHECKS", bindingId: "oscillator.period", target, source, environment },
+    });
+    p.finishV2("nochecks/finish", {
+      schema: 2,
+      attempt: { attemptId: "NO_CHECKS", inputRevision: target, source, environment },
+      bindingId: "oscillator.period",
+      sourceDigest: source,
+      environmentDigest: environment,
+      inputDigests: {},
+      primaryArtifactId: "log",
+      artifacts: [
+        {
+          artifactSchemaVersion: 2,
+          artifactId: "log",
+          kind: "custom",
+          label: "Log",
+          mediaType: "text/plain",
+          display: "text",
+          digest: p.put(Buffer.from("the log")),
+        },
+      ],
+      execution: {
+        engineId: "adept.script.node",
+        engineVersion: process.version,
+        entrypoint: "fixture.mjs",
+        sourceDigest: source,
+        environmentDigest: environment,
+      },
+      reproducibility: {
+        criterion: "numerical",
+        atol: 1e-9,
+        rtol: 1e-9,
+        conditions: ["deterministic_local"],
+        environmentDigest: environment,
+        seeds: {},
+        knownNondeterminism: [],
+      },
+      checks: [],
+    });
+  });
+  const { target } = await call("project.inspect");
+
+  // NO_CHECKS has checks: [] — accepting must fail closed with CANDIDATE_INELIGIBLE (checks_incomplete)
+  await assert.rejects(
+    () =>
+      send(
+        "review.submit",
+        {
+          bindingId: "oscillator.period",
+          candidate: "NO_CHECKS",
+          decision: "Accepted",
+          expectedAccepted: null,
+          expectedTarget: target,
+        },
+        { projectId, requestId: "accept-nochecks-fail" },
+      ),
+    (err: unknown) => {
+      const f = (err as { failure?: { code?: string; details?: { reasons?: string[] } } })?.failure;
+      return f?.code === "CANDIDATE_INELIGIBLE" && Boolean(f.details?.reasons?.includes("checks_incomplete"));
+    },
+  );
+
+  // Rejecting a zero-check result with a reason is still allowed
+  const rejected = await send(
+    "review.submit",
+    {
+      bindingId: "oscillator.period",
+      candidate: "NO_CHECKS",
+      decision: "Rejected",
+      expectedAccepted: null,
+      expectedTarget: target,
+      reason: "No verification checks recorded",
+    },
+    { projectId, requestId: "reject-nochecks-ok" },
+  );
+  assert.equal(rejected.decision, "Rejected");
+
+  // Recording a passing verification makes a zero-check result eligible for acceptance (after withdrawing rejection)
+  await send(
+    "review.withdraw",
+    {
+      bindingId: "oscillator.period",
+      candidate: "NO_CHECKS",
+      expectedAccepted: null,
+      expectedTarget: target,
+      withdrawnEventId: rejected.eventId,
+      reason: "Re-evaluating after adding verification",
+    },
+    { projectId, requestId: "withdraw-nochecks" },
+  );
+  await send(
+    "science.verify.record",
+    {
+      check: {
+        checkId: "chk-manual-1",
+        targetAttempt: "NO_CHECKS",
+        bindingId: "oscillator.period",
+        name: "manual_check",
+        engine: "script",
+        criterion: "residual <= 1e-6",
+        observed: 0,
+        passed: true,
+        blocking: true,
+        sourceDigest: seededSource,
+        envDigest: seededEnv,
+      },
+    },
+    { projectId, requestId: "verify-nochecks-pass" },
+  );
+  const accepted = await send(
+    "review.submit",
+    {
+      bindingId: "oscillator.period",
+      candidate: "NO_CHECKS",
+      decision: "Accepted",
+      expectedAccepted: null,
+      expectedTarget: target,
+    },
+    { projectId, requestId: "accept-nochecks-after-check" },
+  );
+  assert.equal(accepted.decision, "Accepted");
+});

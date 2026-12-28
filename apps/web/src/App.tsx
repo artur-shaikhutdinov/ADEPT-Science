@@ -23,7 +23,6 @@ import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerSt
 import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
 import { useComparison } from "./hooks/useComparison.ts";
 import { useComposer } from "./hooks/useComposer.ts";
-import { useLogJob } from "./hooks/useLogJob.ts";
 import { useOpenProject } from "./hooks/useOpenProject.ts";
 import { usePreferences } from "./hooks/usePreferences.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
@@ -134,8 +133,6 @@ function AppInner() {
   });
 
   const bootstrapRef = React.useRef<BootstrapConfig | null>(null);
-  const probeMode = Boolean(bootstrapRef.current?.probeMode);
-  const logJob = useLogJob(clientRef, activeProjectId, connection === "connected", probeMode);
   const runOutputs = useRunOutput(clientRef, activeProjectId, summary, drawerOpen && drawerTab === "logs");
   const t = useTranslate(locale);
   const [commands] = React.useState(() =>
@@ -475,8 +472,6 @@ function AppInner() {
             isShort={isShort}
             isNarrow={isNarrow}
             runOutputs={runOutputs}
-            logJob={logJob}
-            probeMode={probeMode}
           />
         </>
       )}

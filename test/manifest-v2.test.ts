@@ -712,8 +712,18 @@ test("V-06.1 JCGM 100/101 Metrology Engine: correlated GUM vs MC, near-zero guar
   });
   assert.ok(Math.abs(fit.parameters.slope - 2.0) < 0.05);
   assert.ok(fit.reducedChi2 !== null && fit.reducedChi2 < 5.0);
+  assert.ok(fit.r2 !== null && fit.r2 > 0.99);
   assert.equal(fit.residuals.length, 5);
   assert.ok(fit.svg.includes("<svg"));
+
+  // Constant-y calibration fit has undefined R² (ss_tot == 0) rather than 1.0 (#208)
+  const flatFit = await worker.calibrationFit({
+    x: [1, 2, 3, 4],
+    y: [5, 5, 5, 5],
+    sigmaY: [0.1, 0.1, 0.1, 0.1],
+    model: "linear",
+  });
+  assert.equal(flatFit.r2, null);
 
   // 5. AST unit audit: distinguishes error vs warning
   const auditBad = await worker.auditUnits({

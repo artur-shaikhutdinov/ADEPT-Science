@@ -8,6 +8,7 @@ import {
   type ReviewObjection,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { localizeCheckName } from "../lib/localizeCheck.ts";
 import type { ComparedEvidence } from "../lib/comparedResults.ts";
 import {
   alignChecksForComparison,
@@ -374,7 +375,7 @@ export function ComparisonPanel(props: Props) {
                   {alignedCheckRows.map(row => (
                     <tr key={row.key}>
                       <td>
-                        {row.name}
+                        {localizeCheckName(t, row.name)}
                         {row.engine ? <span className="muted"> ({row.engine})</span> : null}
                       </td>
                       <td className="mono">

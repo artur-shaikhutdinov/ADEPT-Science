@@ -2,9 +2,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { StreamHub } from "../apps/server/src/stream-hub.ts";
 import { logFailure } from "../packages/contracts/src/index.ts";
 import {
   AcpTransport,
@@ -27,20 +24,6 @@ test("an error is one line with the time and its code", t => {
   logFailure("SOME_CODE", "The file", "text");
   assert.match(log[0], /^\d{4}-\d\d-\d\dT[\d:.]+Z SOME_CODE The file: first second$/);
   assert.match(log[1], /The file: text$/);
-});
-
-test("output of a run that cannot be saved is still shown, and the log says it once", async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-log-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const log = logOf(t);
-  const hub = new StreamHub(dir);
-  fs.mkdirSync(path.join(dir, "streams", "run.log"));
-  hub.append("run", "one ");
-  hub.append("run", "two");
-  await hub.close();
-  assert.equal(log.length, 1);
-  assert.match(log[0], / STREAM_NOT_SAVED .*run\.log/);
-  assert.ok(!log[0].includes("one"));
 });
 
 test("a key that the keychain does not give is named in the log, and the variable is used", t => {

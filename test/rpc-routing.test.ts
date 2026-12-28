@@ -32,7 +32,6 @@ const NEEDS_PROJECT = list(`
   workspace.files.list workspace.files.read workspace.git.status workspace.diff.turn
   terminal.open terminal.list terminal.input terminal.resize terminal.close terminal.subscribe
   jobs.load jobs.status jobs.lines jobs.cancel
-  stream.read stream.subscribe
   journal.subscribe journal.receipt journal.verify
   thread.list thread.history thread.create thread.update thread.archive thread.restore
   science.oscillator.editStiffness science.oscillator.run science.verify.record science.calibration.run
@@ -89,7 +88,6 @@ const OTHERS: [method: string, params: object, ws: string, ipc?: string][] = [
   ["project.notebook", {}, "ok"],
   ["project.importDirectory", {}, "UNAUTHORIZED", "INVALID_REQUEST"],
   ["journal.unsubscribe", {}, "ok"],
-  ["stream.unsubscribe", {}, "ok"],
   ["terminal.unsubscribe", {}, "ok"],
   ["harness.events.unsubscribe", {}, "ok"],
   ["harness.wire.unsubscribe", {}, "ok"],

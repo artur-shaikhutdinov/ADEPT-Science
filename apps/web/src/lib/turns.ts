@@ -47,6 +47,7 @@ export async function sendTurn(
   message: Message,
   begins: (sessionId: string) => void,
   approved?: ProposedPlan,
+  isCancelled?: () => boolean,
 ): Promise<RpcResultOf<"harness.turn.send">> {
   const { projectId, send } = command;
   let sessionId = approved?.approvalScope?.sessionId;
@@ -59,6 +60,14 @@ export async function sendTurn(
     const key = sessionKeyOf(projectId, threadId, agent);
     sessionId = registry.getSession(key) ?? (await startSession(command, registry, threadId, agent)).sessionId;
     registry.setSession(key, sessionId);
+  }
+  if (isCancelled?.()) {
+    return {
+      sessionId,
+      turnId: message.turnId ?? "",
+      outcome: "cancelled",
+      text: "",
+    };
   }
   begins(sessionId);
   return await send("harness.turn.send", {

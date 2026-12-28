@@ -69,6 +69,7 @@ function acpUsage(u: unknown): TokenUsage {
 }
 
 const REFUSED = { outcome: { outcome: "cancelled" } };
+const ACP_STARTUP_RPC_TIMEOUT_MS = 30_000;
 
 /** The answer with the option of the agent that allows this one request, or null if it offers none. */
 function mapAcpPermissionOutcome(decision: AgentDecision, options: unknown) {
@@ -86,6 +87,7 @@ export class AcpTransport implements HarnessTransportHandle {
   private readonly executable: string;
   private readonly args: string[];
   private readonly env: NodeJS.ProcessEnv;
+  private readonly startupTimeoutMs: number;
   private child: ChildProcess | null = null;
   private remoteSessionId = "";
   private nextId = 0;
@@ -101,10 +103,11 @@ export class AcpTransport implements HarnessTransportHandle {
   /** Why a message of this turn could not be handled. Something is missing then, so the turn ends as failed. */
   private messageError = "";
 
-  constructor(executable: string, args: string[], env: NodeJS.ProcessEnv) {
+  constructor(executable: string, args: string[], env: NodeJS.ProcessEnv, opts?: { startupTimeoutMs?: number }) {
     this.executable = executable;
     this.args = args;
     this.env = env;
+    this.startupTimeoutMs = opts?.startupTimeoutMs ?? ACP_STARTUP_RPC_TIMEOUT_MS;
   }
 
   private send(packet: AcpOutgoing) {
@@ -149,13 +152,37 @@ export class AcpTransport implements HarnessTransportHandle {
     return this.whyGone();
   }
 
-  private request(method: string, params: unknown): Promise<unknown> {
+  private request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
     const id = ++this.nextId;
     return new Promise<unknown>((ok, fail) => {
       // Nobody would answer it.
       const { gone } = this;
       if (gone) return fail(gone);
-      this.pending.set(id, { ok, fail });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const clear = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      };
+      if (timeoutMs && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (!this.pending.delete(id)) return;
+          fail(new Error(`ACP RPC ${method} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        timer.unref?.();
+      }
+      this.pending.set(id, {
+        ok: value => {
+          clear();
+          ok(value);
+        },
+        fail: err => {
+          clear();
+          fail(err);
+        },
+      });
       this.send({ id, method, params });
     });
   }
@@ -202,31 +229,42 @@ export class AcpTransport implements HarnessTransportHandle {
       settleFailedMessage(message, error, this.pending, packet => this.refuse(packet));
     });
 
-    const agent = await this.request("initialize", {
-      protocolVersion: 1,
-      clientCapabilities: {},
-      clientInfo: { name: "adept-science", version: "0.0.1" },
-    });
-
-    const mcpServers = (options?.mcpServers ?? []).map(s => ({
-      name: s.name,
-      command: s.command,
-      args: s.args,
-      env: Object.entries(s.env ?? {}).map(([name, value]) => ({ name, value })),
-    }));
+    let agent: unknown;
     let session: unknown;
-    const resumeId = field(agent, "agentCapabilities", "loadSession") === true ? options?.resumeThreadId : undefined;
+    let resumeId: string | undefined;
     let resumed = false;
-    if (resumeId) {
-      try {
-        // Before its answer the agent repeats the whole conversation. No turn runs, so nothing of it is shown again.
-        session = await this.request("session/load", { sessionId: resumeId, cwd, mcpServers });
-        resumed = true;
-      } catch {
-        // The agent does not have it any more. The result says that this is a new one.
+    try {
+      agent = await this.request(
+        "initialize",
+        {
+          protocolVersion: 1,
+          clientCapabilities: {},
+          clientInfo: { name: "adept-science", version: "0.0.1" },
+        },
+        this.startupTimeoutMs,
+      );
+
+      const mcpServers = (options?.mcpServers ?? []).map(s => ({
+        name: s.name,
+        command: s.command,
+        args: s.args,
+        env: Object.entries(s.env ?? {}).map(([name, value]) => ({ name, value })),
+      }));
+      resumeId = field(agent, "agentCapabilities", "loadSession") === true ? options?.resumeThreadId : undefined;
+      if (resumeId) {
+        try {
+          // Before its answer the agent repeats the whole conversation. No turn runs, so nothing of it is shown again.
+          session = await this.request("session/load", { sessionId: resumeId, cwd, mcpServers }, this.startupTimeoutMs);
+          resumed = true;
+        } catch {
+          // The agent does not have it any more (or timed out). The result says that this is a new one.
+        }
       }
+      if (!resumed) session = await this.request("session/new", { cwd, mcpServers }, this.startupTimeoutMs);
+    } catch (err) {
+      await this.close();
+      throw err;
     }
-    if (!resumed) session = await this.request("session/new", { cwd, mcpServers });
     this.remoteSessionId = textOf((resumed ? resumeId : field(session, "sessionId")) || randomUUID());
     const initialReported = extractAcpModelId(session);
     let resolvedModel: string | null = initialReported;

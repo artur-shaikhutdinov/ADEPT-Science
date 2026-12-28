@@ -14,6 +14,7 @@ test("the host writes the messages of an agent only to the log of its session, a
   const host = await rpcHost(t, seedTurn, {}, { keychain: new InMemoryKeychainBackend() });
   const { project } = host.server.openProject(host.root);
   const streams = path.join(project.dir, "streams");
+  fs.mkdirSync(streams, { recursive: true });
   fs.writeFileSync(path.join(streams, "wire-older.log"), "older");
   const call = (method: string, params: object) => host.send(method, params, { projectId: host.projectId });
   const profile = {

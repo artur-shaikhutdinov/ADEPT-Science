@@ -170,7 +170,6 @@ test("*.unsubscribe: which stream, by streamId or subscriptionId", async t => {
     "harness.events.unsubscribe",
     "harness.wire.unsubscribe",
     "terminal.unsubscribe",
-    "stream.unsubscribe",
   ]) {
     const { streamId } = await send("host.inbox.subscribe", {});
     for (const [params, meta] of [
@@ -544,13 +543,11 @@ test("terminal.*: a terminal that is not there", async t => {
   await rows("terminal.close", [["an unknown terminal", { terminalId: "none" }, "ok"]]);
 });
 
-test("terminal.subscribe and stream.subscribe: which events come, and nothing stays of them", async t => {
-  const { hostDir, meta, runtime, cleanups, send, outcome } = await fixture(t);
+test("terminal.subscribe: which events come, and nothing stays of them", async t => {
+  const { hostDir, meta, runtime, cleanups, outcome } = await fixture(t);
   const web = await webClient(t, hostDir);
   const seen: [string, unknown][] = [];
-  web.client.onAnyEvent(({ streamId, topic, payload }) =>
-    seen.push([streamId, topic === "stream.chunk" ? (payload as { data: string }).data : payload]),
-  );
+  web.client.onAnyEvent(({ streamId, payload }) => seen.push([streamId, payload]));
   t.mock.method(runtime.terminals, "getBuffer", (terminalId: string) => ({ buffer: terminalId, seq: 7 }));
   const chunk = (terminalId: string) => ({ terminalId, seq: 8, data: "x" });
   const emit = (terminalId: string) => {
@@ -581,48 +578,6 @@ test("terminal.subscribe and stream.subscribe: which events come, and nothing st
   for (const params of [{ terminalId: 5 }, { terminalId: ["t1"] }])
     assert.equal(await outcome("terminal.subscribe", params, meta), "INVALID_REQUEST");
   assert.deepEqual([runtime.terminalSubs.size, cleanups()], [0, 0]);
-
-  // `stream.*`: older hosts kept the raw messages of an agent under `wire-` and the ID of the session.
-  const id = "wire-s1";
-  runtime.streams.append(id, "abc");
-  const { subscriptionId, ...first } = await web.send("stream.subscribe", { streamId: id }, meta);
-  assert.deepEqual(first, { streamId: id, data: "abc", totalBytes: 3 });
-  seen.length = 0;
-  runtime.streams.append(id, "def");
-  runtime.streams.append("wire-s2", "no");
-  for (let i = 0; i < 200 && seen.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.deepEqual(seen, [[subscriptionId, "def"]]);
-  assert.deepEqual(await web.send("stream.unsubscribe", { streamId: subscriptionId }), { unsubscribed: true });
-
-  const long = "x".repeat(70 * 1024);
-  runtime.streams.append("long", long);
-  /** How many characters come, or the failure code. */
-  const read = (method: string, params: unknown) =>
-    send(method, params, meta).then(
-      ({ data }) => data.length,
-      (err: ServiceError) => err.failure.code,
-    );
-  for (const [params, expected] of [
-    [{ streamId: "long" }, 64 * 1024],
-    [{ streamId: "long", maxChars: 2000, later: 1 }, 2000],
-    [{ streamId: "long", maxChars: 5 }, 1024],
-    [{ streamId: "long", maxChars: 1e9 }, long.length],
-    [{ streamId: "long", maxChars: null }, 64 * 1024],
-    [{ streamId: "long", maxChars: "2000" }, "INVALID_REQUEST"],
-    [{ streamId: "none" }, 0],
-    [{ streamId: " " }, 0],
-    [{ streamId: ["long"] }, "INVALID_REQUEST"],
-    [{ streamId: 5 }, "INVALID_REQUEST"],
-    [{ streamId: "" }, "INVALID_REQUEST"],
-    [{ streamId: null }, "INVALID_REQUEST"],
-    [{}, "INVALID_REQUEST"],
-    [undefined, "INVALID_REQUEST"],
-  ] as [unknown, unknown][])
-    for (const method of ["stream.read", "stream.subscribe"])
-      assert.deepEqual(await read(method, params), expected, `${method} ${JSON.stringify(params)}`);
-  const left = cleanups();
-  assert.equal(await outcome("stream.subscribe", {}, meta), "INVALID_REQUEST");
-  assert.equal(cleanups(), left, "a refused subscription leaves nothing");
 });
 
 test("a WebSocket client and a closed project are refused before the params are looked at", async t => {
@@ -641,7 +596,7 @@ test("a WebSocket client and a closed project are refused before the params are 
     "project.inspect project.demo project.export project.exportDirectory journal.subscribe journal.receipt journal.verify",
     "exec.sandbox.probe jobs.load jobs.status jobs.lines jobs.cancel workspace.files.list workspace.files.read",
     "workspace.git.status workspace.diff.turn terminal.open terminal.list terminal.input terminal.resize terminal.close",
-    "terminal.subscribe stream.read stream.subscribe",
+    "terminal.subscribe",
   ].flatMap(names => names.split(" "))) {
     if (!method.startsWith("project.export"))
       for (const params of [{}, wrong]) assert.equal((await overWs(method, params))[0], "PROJECT_NOT_OPEN", method);

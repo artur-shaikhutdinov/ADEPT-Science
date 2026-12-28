@@ -3,7 +3,6 @@ import { ChevronDown, ChevronUp, Radio, ScrollText, Terminal } from "lucide-reac
 import type { WireRecord } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
-import type { LogState } from "../lib/logJob.ts";
 import type { RunOutput } from "../lib/runOutput.ts";
 import { ProcessOutput } from "./ProcessOutput.tsx";
 import { TerminalPane, type TerminalChunk } from "./TerminalPane.tsx";
@@ -32,10 +31,6 @@ type Props = {
   onResizeTerminal: (cols: number, rows: number) => void;
   wireRecords: WireRecord[];
   runOutputs: RunOutput[];
-  logState: LogState;
-  showBenchControls?: boolean;
-  onRunLoad: () => void;
-  onCancelLoad: () => void;
 };
 
 export function BottomDrawer(props: Props) {
@@ -129,7 +124,6 @@ export function BottomDrawer(props: Props) {
             <span>{t("drawer.logs")}</span>
           </button>
         </div>
-        <span id="cursor" hidden data-count={props.logState.count} />
       </div>
 
       {props.open && (
@@ -185,32 +179,7 @@ export function BottomDrawer(props: Props) {
             </pre>
           )}
 
-          {props.tab === "logs" && (
-            <>
-              {props.showBenchControls && (
-                <div className="row">
-                  <button type="button" disabled={props.logState.job?.state === "running"} onClick={props.onRunLoad}>
-                    <span>{t("drawer.runLoad")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={props.logState.job?.state !== "running"}
-                    onClick={props.onCancelLoad}
-                  >
-                    <span>{t("drawer.cancelTree")}</span>
-                  </button>
-                  <span className="muted mono">
-                    {t("drawer.linesStatus", {
-                      count: props.logState.count.toLocaleString(),
-                      state: props.logState.job?.state ?? "idle",
-                    })}
-                  </span>
-                </div>
-              )}
-              <ProcessOutput locale={props.locale} outputs={props.runOutputs} logTail={props.logState.tail} />
-            </>
-          )}
+          {props.tab === "logs" && <ProcessOutput locale={props.locale} outputs={props.runOutputs} logTail={[]} />}
         </div>
       )}
     </section>

@@ -300,15 +300,6 @@ const unsubscribeRows = (): InvalidRow[] => [
   ["subscriptionId", { subscriptionId: ["x"] }, /subscriptionId must be a string/],
 ];
 
-const streamRows = ({ projectId }: InvalidContext): InvalidRow[] => [
-  ["params are a string", "x", /params must be an object/, { projectId }],
-  ["no project", { streamId: "s" }, /projectId is required/],
-  ["no stream", { projectId }, /streamId is required/],
-  ["an empty stream", { projectId, streamId: "" }, /streamId is required/],
-  ["stream", { projectId, streamId: ["s"] }, /streamId is required/],
-  ["maxChars", { projectId, streamId: "s", maxChars: "2000" }, /maxChars must be a number/],
-];
-
 const turnRows = ({ projectId }: InvalidContext): InvalidRow[] => {
   const valid = { projectId, sessionId: "s1", prompt: "Change k" };
   return [
@@ -1354,9 +1345,6 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["terminal", { projectId, terminalId: 5 }, /terminalId must be a string/],
   ],
   "terminal.unsubscribe": unsubscribeRows,
-  "stream.read": streamRows,
-  "stream.subscribe": streamRows,
-  "stream.unsubscribe": unsubscribeRows,
   "graph.artifacts.list": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", {}, /projectId is required/],
