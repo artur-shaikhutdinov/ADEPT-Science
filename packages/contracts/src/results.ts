@@ -14,6 +14,8 @@ export type CellExecution = {
   revision: string;
   epoch: string;
   predecessors: string[] | null;
+  kernelInstanceId?: string;
+  dependencyKind?: "observed" | "conservative" | "unknown";
   output?: string;
 };
 
@@ -129,13 +131,41 @@ export function normalizeResultManifest(
 }
 
 export function provenance(trace: CellExecution[], id: string) {
-  const end = trace.findIndex(e => e.executionId === id);
-  if (end < 0) return { status: "unknown" as const };
+  const unknown: { status: "unknown"; execution?: never; predecessors?: never } = { status: "unknown" };
+  const positions = new Map<string, number>();
+  for (const [index, step] of trace.entries()) {
+    if (positions.has(step.executionId)) return unknown;
+    positions.set(step.executionId, index);
+  }
+  const end = positions.get(id);
+  if (end === undefined) return unknown;
   const result = trace[end];
-  const prior = trace.slice(0, end).filter(e => e.epoch === result.epoch);
-  const chain = result.predecessors?.map(p => prior.find(e => e.executionId === p));
-  if (!chain || chain.some(e => !e || !e.revision)) return { status: "unknown" as const };
-  return { status: "observed" as const, execution: result, predecessors: chain.filter(e => e !== undefined) };
+  const dependencies = new Set([end]);
+  const predecessors: CellExecution[] = [];
+  let conservative = false;
+  for (let at = end; at >= 0; at--) {
+    if (!dependencies.has(at)) continue;
+    const step = trace[at];
+    if (
+      !step.revision ||
+      !step.epoch ||
+      !step.predecessors ||
+      step.dependencyKind === "unknown" ||
+      step.epoch !== result.epoch ||
+      step.kernelInstanceId !== result.kernelInstanceId
+    )
+      return unknown;
+    if (step.dependencyKind === "conservative") conservative = true;
+    let last = -1;
+    for (const parent of step.predecessors) {
+      const index = positions.get(parent);
+      if (index === undefined || index >= at || index <= last) return unknown;
+      last = index;
+      if (at === end) predecessors.push(trace[index]);
+      dependencies.add(index);
+    }
+  }
+  return { status: conservative ? ("conservative" as const) : ("observed" as const), execution: result, predecessors };
 }
 
 const idText = z.string().trim().min(1).max(256);

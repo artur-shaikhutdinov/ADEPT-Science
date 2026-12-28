@@ -3,6 +3,30 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { provenance } from "../src/contracts.ts";
 
+test("kernel history only resolves ordered dependencies within the same instance and epoch", () => {
+  const a = { executionId: "1", cell: "A", epoch: "1", kernelInstanceId: "kernel", revision: "k=4", predecessors: [] };
+  const b = { ...a, executionId: "2", cell: "B", revision: "plot(k)", predecessors: ["1"] };
+  const c = { ...b, executionId: "3", cell: "C", revision: "display()", predecessors: ["2"] };
+  assert.equal(provenance([a, b, c], "3").status, "observed");
+  assert.equal(provenance([{ ...a, dependencyKind: "conservative" }, b, c], "3").status, "conservative");
+  for (const first of [
+    { ...a, epoch: "0" },
+    { ...a, kernelInstanceId: "other" },
+    { ...a, predecessors: null },
+    { ...a, revision: "" },
+  ]) {
+    assert.deepEqual(provenance([first, b, c], "3"), { status: "unknown" });
+  }
+  for (const history of [
+    [a, b, c, a],
+    [a, c, b],
+    [a, b, { ...c, predecessors: ["2", "1"] }],
+    [a, b, { ...c, predecessors: ["3"] }],
+  ]) {
+    assert.equal(provenance(history, "3").status, "unknown");
+  }
+});
+
 test("editing A to k=9 without executing it preserves B's executed k=4 ancestor", () => {
   const steps = JSON.parse(readFileSync(new URL("../fixtures/notebook.json", import.meta.url), "utf8"));
   const workingCopy = { A: "k=9" };
