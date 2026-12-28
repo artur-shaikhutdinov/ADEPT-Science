@@ -424,7 +424,7 @@ function controls(action, payload) {
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),
-    hasNotebookBadge: Boolean(byId("notebook-sample-badge")),
+    notebookEmpty: byId("notebook-empty")?.textContent ?? "",
     hasGraphFullscreen: Boolean(byId("graph-fullscreen-modal")),
     inspectorText: document.querySelector(".inspector")?.textContent ?? "",
     hasSelectedActions: Boolean(byId("selected-result-actions")),

@@ -443,7 +443,7 @@ try {
       wireTab: reviewState.wireTabText,
     });
 
-    // 5c. Verify PR-B2 ProvenanceGraph fullscreen modal + Esc, non-Git Diff pill, and Notebook sample badge
+    // 5c. Verify PR-B2 ProvenanceGraph fullscreen modal + Esc, non-Git Diff pill, and the empty Notebook Trace
     await win.run("click", "graph-fullscreen-btn");
     await win.state(s => s.hasGraphFullscreen, "ProvenanceGraph fullscreen modal opened");
     await win.run("key", "Escape");
@@ -455,10 +455,13 @@ try {
       "non-Git sample dir shows Not a Git repository without Working tree is clean",
     );
     await win.run("click", "tab-notebook");
-    const nbState = await win.state(s => s.hasNotebookBadge, "Notebook Trace displays sample fixture badge");
+    // FUN-04: this project has no notebook, so the tab says so and shows nothing of the fixture that ships with the app.
+    const nbState = await win.state(s => s.notebookEmpty, "Notebook Trace is empty");
+    assert.match(nbState.notebookEmpty, /^No notebook trace/);
+    assert.doesNotMatch(nbState.inspectorText, /k=9|k=4|fixture/i);
     record("pr-b2-graph-diff-notebook", {
       nonGitSeparated: nonGitDiff.hasNotGitPill,
-      notebookBadge: nbState.hasNotebookBadge,
+      notebookEmpty: nbState.notebookEmpty,
     });
 
     // 6. Verify <= 2 selections from figure to producing script & checks, plus PR-B2.1 checks (3/3, sticky bar, SVG markers, R9 empty filter, DOM paint latency, zoom 100/150/200%).

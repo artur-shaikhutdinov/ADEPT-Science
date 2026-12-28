@@ -143,7 +143,6 @@ type Props = {
   diffResult: WorkspaceDiffResult | null;
   projectTrusted?: boolean;
   onSetProjectTrust?: (trusted: boolean) => Promise<void> | void;
-  notebook: RpcResultOf<"project.notebook">;
   onRefreshWorkspace: () => void;
   onInsertDiffComment: (
     filePath: string,
@@ -1229,41 +1228,12 @@ export function RightInspector(props: Props) {
         )}
 
         {props.tab === "notebook" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="notebook-panel">
-            <div className="row-between">
-              <strong>{t("inspector.notebookTitle")}</strong>
-              <span className="pill warn" data-testid="notebook-sample-badge">
-                {t("inspector.notebookSampleBadge")}
-              </span>
+          <section className="attempt-card" data-testid="notebook-empty">
+            <strong>{t("inspector.notebookEmpty")}</strong>
+            <div className="muted" style={{ fontSize: 12.5 }}>
+              {t("inspector.notebookEmptyDesc")}
             </div>
-            <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-              {t("inspector.notebookDesc")}
-            </p>
-            <table className="compare-table" data-testid="notebook-trace-table">
-              <thead>
-                <tr>
-                  <th>{t("inspector.notebookColEditor")}</th>
-                  <th>{t("inspector.notebookColExecuted")}</th>
-                  <th>{t("inspector.notebookColDeps")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {props.notebook.map(n => (
-                  <tr key={n.id}>
-                    <td className="mono">{n.id}</td>
-                    <td className="mono">
-                      {n.status === "unknown" ? t("inspector.unknownProvenance") : String(n.execution?.revision ?? "—")}
-                    </td>
-                    <td className="mono">
-                      {n.status === "unknown"
-                        ? "—"
-                        : (n.predecessors ?? []).map(p => `${p.executionId} (${p.revision})`).join(", ") || "—"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          </section>
         )}
       </div>
     </aside>

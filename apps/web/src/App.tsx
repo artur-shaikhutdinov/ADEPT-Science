@@ -1,7 +1,6 @@
 import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { RpcResultOf } from "../../../packages/contracts/src/index.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { useAgents } from "./store/agents.ts";
 import { setAlert } from "./store/banners.ts";
@@ -66,7 +65,6 @@ function AppInner() {
   const { projects, sampleOpening } = useProjectList();
   const { activeProjectId, activeThreadId, activeThread } = useOpenProject();
   const { summary } = useProjectData(useShallow(shownResults));
-  const [notebook, setNotebook] = React.useState<RpcResultOf<"project.notebook">>([]);
   const {
     inbox,
     setInbox,
@@ -235,12 +233,8 @@ function AppInner() {
 
         const syncAfterConnect = async () => {
           const { connection } = hostOrder;
-          const [inboxSub, nb, cfgSub] = await Promise.all([
+          const [inboxSub, cfgSub] = await Promise.all([
             client.request("host.inbox.subscribe"),
-            client.request("project.notebook").catch(err => {
-              logError("The notebook was not read", err);
-              return [];
-            }),
             client
               .request("host.config.subscribe")
               .then(sub => {
@@ -261,7 +255,6 @@ function AppInner() {
           await agents.takeFirstSettings(client, cfgSub, connection);
 
           composer.keepKnownAgent(useAgents.getState().harnesses);
-          setNotebook(nb ?? []);
 
           let targetProjectId = openProjectId();
           if (!targetProjectId && cfg.initialProject) {
@@ -452,7 +445,6 @@ function AppInner() {
                     client={clientRef.current}
                     locale={locale}
                     connected={connection === "connected"}
-                    notebook={notebook}
                     importSignal={importSignal}
                     width={panels.sizes.right}
                     rightIsOverlay={rightIsOverlay}
