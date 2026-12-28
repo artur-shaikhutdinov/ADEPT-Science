@@ -69,6 +69,7 @@ type Props = {
   probeMap: Record<string, HarnessProbeSummary>;
   modelsByProfile?: Record<string, HarnessModelsResult>;
   diagnosticsByProfile?: Record<string, HarnessDiagnosticRecord | null>;
+  hostDir?: string | null;
   hostConfig?: HostConfig | null;
   hostConfigProblem?: HostConfigProblem | null;
   keychainStatus?: KeychainStatus | null;
@@ -203,6 +204,9 @@ export function SettingsView(props: Props) {
       return true;
     });
   }, [props.harnesses, props.probeMap, harnessQuery, harnessFilter]);
+
+  const { hostDir } = props;
+  const logFile = hostDir && `${hostDir}${hostDir.includes("\\") ? "\\" : "/"}host.log`;
 
   const handleCopyCommand = async (cmd: string) => {
     setSaveError("");
@@ -1436,6 +1440,27 @@ export function SettingsView(props: Props) {
                       </span>
                     </span>
                   </div>
+                  {logFile && (
+                    <div className="settings-row" data-testid="settings-host-log">
+                      <div style={{ minWidth: 0 }}>
+                        <div className="settings-row-title">{t("settings.hostLog")}</div>
+                        <div className="settings-row-desc">{t("settings.hostLogDesc")}</div>
+                        <div className="mono" style={{ fontSize: 11.5, overflowWrap: "anywhere", userSelect: "text" }}>
+                          {logFile}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="ghost"
+                        style={{ flexShrink: 0 }}
+                        onClick={() => void handleCopyCommand(logFile)}
+                        data-testid="settings-host-log-copy"
+                      >
+                        {copiedCmd === logFile ? <Check size={11} /> : <Copy size={11} />}
+                        <span>{copiedCmd === logFile ? t("settings.copied") : t("settings.copyPath")}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </>
             )}

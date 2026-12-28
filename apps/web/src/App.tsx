@@ -252,6 +252,10 @@ function AppInner() {
             agents.loadAgents(client),
             agents.loadKeychain(client).catch(err => logError("The keys were not read", err)),
             agents.loadDiagnostics(client).catch(err => logError("The checks of the agents were not read", err)),
+            client
+              .request("host.info")
+              .then(({ hostDir }) => useAgents.setState({ hostDir }))
+              .catch(err => logError("The folder of the host was not read", err)),
           ]);
           if (!mounted) return;
           if (hostOrder.takesInbox(inboxSub, connection)) setInbox(inboxSub.items);
