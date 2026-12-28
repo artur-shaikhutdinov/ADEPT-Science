@@ -117,7 +117,6 @@ type HostBootstrap = {
   initialProject: string;
   clientKind: "desktop";
   platform: string;
-  probeMode?: string;
 };
 
 /** The page of the window can connect only to this port, see `appProtocolResponse()`. */
@@ -131,7 +130,6 @@ async function resolveHostBootstrap(last?: HostBootstrap): Promise<HostBootstrap
       initialProject,
       clientKind: "desktop" as const,
       platform: process.platform,
-      ...(process.env.ADEPT_PROBE_MODE ? { probeMode: process.env.ADEPT_PROBE_MODE } : {}),
     };
   }
   const hostDir = await ensureHost(process.env.ADEPT_HOST_DIR, undefined, undefined, last && wsPortOf(last.wsUrl));
@@ -144,7 +142,6 @@ async function resolveHostBootstrap(last?: HostBootstrap): Promise<HostBootstrap
     initialProject,
     clientKind: "desktop" as const,
     platform: process.platform,
-    ...(process.env.ADEPT_PROBE_MODE ? { probeMode: process.env.ADEPT_PROBE_MODE } : {}),
   };
 }
 

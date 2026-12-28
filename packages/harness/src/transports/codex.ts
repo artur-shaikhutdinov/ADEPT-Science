@@ -442,6 +442,11 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       });
       this.threadMode = opts.permissionMode;
       this.activeRemoteTurnId = textOf(field(started, "turn", "id") || "");
+      if (this.cancelledTurn && this.activeRemoteTurnId) {
+        this.request("turn/interrupt", { threadId: this.threadId, turnId: this.activeRemoteTurnId }).catch(() => {
+          // The turn may already be over.
+        });
+      }
       const status = await done;
       const cancelled = this.cancelledTurn || ["interrupted", "cancelled", "canceled"].includes(status);
       const outcome = cancelled ? "cancelled" : status === "failed" || this.messageError ? "failed" : "completed";

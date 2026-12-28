@@ -23,7 +23,6 @@ module.exports = {
     "!node_modules/**",
     "!**/__pycache__/**",
     "!.p0/**",
-    "!comparison/**",
   ],
   win: {
     target: [

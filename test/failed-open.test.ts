@@ -35,7 +35,6 @@ test("a project that fails to open is not left locked", async t => {
       /conflict|already|reuse/i,
     ],
     "the log jobs": [file("load/latest.json", "{"), "load/latest.json", /JSON/],
-    "the streams, which come last": [file("streams", ""), "streams", /EEXIST|ENOTDIR/],
   };
   for (const [name, [damage, repair, message]] of Object.entries(cases)) {
     await t.test(name, t => {

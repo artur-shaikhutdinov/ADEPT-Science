@@ -7,10 +7,6 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { setTimeout as pause } from "node:timers/promises";
 
-// p0.yml still asks for it. The Rust shell in comparison/ was only compared by the measurements of the window.
-if (process.argv.includes("--webview"))
-  throw Error("The comparison of the shells went with the measurements of the window");
-
 const release = path.resolve(process.env.ADEPT_RELEASE || "release");
 const files = fs.readdirSync(release, { recursive: true }).map(String);
 const platform = process.platform;

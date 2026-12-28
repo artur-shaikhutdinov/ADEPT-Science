@@ -25,7 +25,6 @@ import type { HarnessManager } from "../../../../packages/harness/src/index.ts";
 import type { Project } from "../../../../packages/storage/src/index.ts";
 import type { LogJobs } from "../../../../src/jobs.ts";
 import type { RpcParams } from "../rpc-params.ts";
-import type { StreamHub } from "../stream-hub.ts";
 import type { TerminalManager } from "../terminal.ts";
 import type { ThreadStore } from "../threads.ts";
 
@@ -47,7 +46,6 @@ export type ProjectRuntime = {
   supervisor: ScriptSupervisor;
   harness: HarnessManager;
   terminals: TerminalManager;
-  streams: StreamHub;
   threads: ThreadStore;
   jobs: LogJobs;
   demoBusy: boolean;

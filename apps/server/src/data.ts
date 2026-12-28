@@ -80,6 +80,7 @@ import {
   scientificTableSchema,
   ServiceError,
   type FileProblem,
+  type ImportProblem,
   type FailureCode,
   type CalibrationReport,
   type DatasetDescriptor,
@@ -141,6 +142,55 @@ async function copy(src: string, dest: string) {
 function wrongFile(fileProblem: FileProblem["fileProblem"], message: string, file: string): never {
   const details: FileProblem = { fileProblem, file: path.basename(file) };
   throw new ServiceError("INVALID_REQUEST", message, details);
+}
+function wrongImport(
+  importProblem: ImportProblem["importProblem"],
+  message: string,
+  extra?: Omit<ImportProblem, "importProblem">,
+): never {
+  const details: ImportProblem = { importProblem, ...extra };
+  throw new ServiceError("INVALID_REQUEST", message, details);
+}
+function classifyTableWorkerError(message: string): ImportProblem | undefined {
+  if (message === "No data" || message === "Empty table") return { importProblem: "empty_table" };
+  if (message === "Line too long") return { importProblem: "line_too_long" };
+  const widthMatch = /^Row (\d+): invalid width$/.exec(message);
+  if (widthMatch) return { importProblem: "row_width", row: Number(widthMatch[1]) };
+  const cellMatch = /^Row (\d+), ([^:]+): expected (\S+)$/.exec(message);
+  if (cellMatch) {
+    return {
+      importProblem: "invalid_cell",
+      row: Number(cellMatch[1]),
+      column: cellMatch[2],
+      expectedType: cellMatch[3],
+    };
+  }
+  if (/UnicodeDecodeError|codec can't decode|invalid continuation byte/i.test(message)) {
+    return { importProblem: "invalid_encoding" };
+  }
+  if (
+    /^(Delimiter|Invalid table schema|Inconsistent keys|Expected table object|Trailing JSON|Expected |Nested cell|Unsafe integer|Non-finite|Type)/.test(
+      message,
+    ) ||
+    /JSONDecodeError/i.test(message)
+  ) {
+    return { importProblem: "invalid_format" };
+  }
+  return undefined;
+}
+async function runImport<T>(p: Project, args: WorkerArgs): Promise<T> {
+  try {
+    return await run<T>(p, args);
+  } catch (error) {
+    if (error instanceof ServiceError && error.failure.code === "INVALID_REQUEST" && !error.failure.details) {
+      const classified = classifyTableWorkerError(error.failure.message);
+      if (classified) {
+        const { importProblem, ...extra } = classified;
+        wrongImport(importProblem, error.failure.message, extra);
+      }
+    }
+    throw error;
+  }
 }
 const inTheWay = (file: string) => wrongFile("exists", "File exists: " + path.basename(file), file);
 /** Removes a file that the host has made itself. If that fails, the result of the command is still the one to report. */
@@ -423,12 +473,12 @@ async function register(p: Project, src: string, q: RpcParams, id: string) {
   const packaged = q.packaged !== false;
   const size = (await fp.stat(src)).size;
   const disk = await fp.statfs(p.dir);
-  if (disk.bavail * disk.bsize < size * (packaged ? 2 : 1)) invalid("Disk space");
+  if (disk.bavail * disk.bsize < size * (packaged ? 2 : 1)) wrongImport("disk_space", "Disk space");
   const h = await publish(p, src, packaged);
   const schemaDigest = digest(canonical({ columns, options }));
   const log = history(p);
   const datasetId = q.datasetId || uid();
-  if (!/^[a-z0-9_-]{1,64}$/.test(datasetId)) invalid("Dataset ID");
+  if (!/^[a-z0-9_-]{1,64}$/.test(datasetId)) wrongImport("invalid_dataset_id", "Dataset ID");
   const previous = log.filter(r => r.datasetId === datasetId).at(-1);
   const same = log.find(
     r => r.digest === h && r.schemaDigest === schemaDigest && (!q.datasetId || r.datasetId === datasetId),
@@ -438,7 +488,7 @@ async function register(p: Project, src: string, q: RpcParams, id: string) {
     if (!packaged && !same.packaged) linkDataFile(p, h, src);
     return same;
   }
-  if (previous && previous.revision !== q.expectedRevision) invalid("Revision conflict");
+  if (previous && previous.revision !== q.expectedRevision) wrongImport("revision_conflict", "Revision conflict");
   const revision = (previous?.revision || 0) + 1;
   const data: DatasetDescriptor = {
     datasetId,
@@ -460,17 +510,17 @@ async function register(p: Project, src: string, q: RpcParams, id: string) {
   };
   if (!packaged) linkDataFile(p, h, src);
   const args = await indexArgs(p, data);
-  data.rowCount = await run<number>(p, { action: "index", ...args });
+  data.rowCount = await runImport<number>(p, { action: "index", ...args });
   checkCancel();
   if (
     history(p)
       .filter(r => r.datasetId === datasetId)
       .at(-1)?.revision !== previous?.revision
   )
-    invalid("Revision conflict");
+    wrongImport("revision_conflict", "Revision conflict");
   if (!packaged && (await hash(src)) !== h) {
     await fp.rm(args.db, { force: true });
-    invalid("Source changed during indexing");
+    wrongImport("source_changed", "Source changed during indexing");
   }
   const nodeId = "ep:dataset:" + datasetId + ":" + revision;
   p.commit({
@@ -609,7 +659,7 @@ export async function dataRpc(
   if (method.startsWith("dataset.import.")) {
     if (method.endsWith("begin")) {
       const token = uid();
-      if (q.file && !local) invalid("Local only");
+      if (q.file && !local) wrongImport("local_only", "Local only");
       const file = q.file ? path.resolve(q.file) : path.join(p.dir, token + ".upload");
       if (!q.file) fs.writeFileSync(file, "", { flag: "wx" });
       uploads.set(token, { project: p, file, local: !!q.file });
@@ -622,18 +672,20 @@ export async function dataRpc(
       active.child?.kill();
       return true;
     }
-    if (!up || up.project !== p) invalid("Upload");
+    if (!up || up.project !== p) wrongImport("invalid_upload", "Upload");
     if (method.endsWith("append")) {
-      if (up.local || q.offset !== fs.statSync(up.file).size || q.data.length > 1400000) invalid("Offset");
+      if (up.local || q.offset !== fs.statSync(up.file).size || q.data.length > 1400000)
+        wrongImport("invalid_upload", "Offset");
       const bytes = Buffer.from(q.data, "base64");
       // Node leaves out what it cannot read, and the table would lose a part without a word.
-      if (bytes.toString("base64") !== q.data) invalid("data must be base64");
+      if (bytes.toString("base64") !== q.data) wrongImport("invalid_base64", "data must be base64");
       await fp.appendFile(up.file, bytes);
       return true;
     }
-    if (method.endsWith("preview")) return run(p, { action: "preview", file: up.file, options: q.options });
-    if (method.endsWith("commit") && q.packaged === false && !up.local) invalid("External source requires local input");
-    if (!method.endsWith("cancel") && !method.endsWith("commit")) invalid("Upload action");
+    if (method.endsWith("preview")) return runImport(p, { action: "preview", file: up.file, options: q.options });
+    if (method.endsWith("commit") && q.packaged === false && !up.local)
+      wrongImport("local_only", "External source requires local input");
+    if (!method.endsWith("cancel") && !method.endsWith("commit")) wrongImport("invalid_upload", "Upload action");
     if (method.endsWith("commit")) {
       try {
         const result = await track(p, () => register(p, up.file, q, id), q.token);

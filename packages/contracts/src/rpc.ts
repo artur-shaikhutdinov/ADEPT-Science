@@ -76,7 +76,6 @@ export type { EvidencePacketPreview, ReviewDispatchResult } from "./rpc/review.t
 export type { SampleOpenResult } from "./rpc/samples.ts";
 export type { CasVerifyResult } from "./rpc/science.ts";
 export type { KeychainSetResult, KeychainDeleteResult } from "./rpc/settings.ts";
-export type { StreamTail } from "./rpc/workspace.ts";
 export type {
   ZoteroRecord,
   ZoteroChangesPage,

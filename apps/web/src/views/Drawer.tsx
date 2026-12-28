@@ -1,13 +1,9 @@
 import React from "react";
 import { BottomDrawer } from "../components/BottomDrawer.tsx";
-import type { useLogJob } from "../hooks/useLogJob.ts";
 import type { Preferences } from "../hooks/usePreferences.ts";
 import type { useResizablePanels } from "../hooks/useResizablePanels.ts";
 import type { useRunOutput } from "../hooks/useRunOutput.ts";
-import { translate } from "../i18n/index.ts";
 import { quiet, type Dispatcher } from "../lib/dispatcher.ts";
-import { errorText } from "../lib/errorText.ts";
-import { setAlert } from "../store/banners.ts";
 import { openData, useProjectData } from "../store/projectData.ts";
 import { closeTerminal, openTerminal, resizeTerminal, sendToTerminal } from "../store/projectQueries.ts";
 import { useAppStore } from "../store/useAppStore.ts";
@@ -21,15 +17,11 @@ type Props = {
   isShort: boolean;
   isNarrow: boolean;
   runOutputs: ReturnType<typeof useRunOutput>;
-  logJob: ReturnType<typeof useLogJob>;
-  probeMode: boolean;
 };
 
 /** The panel at the bottom: the terminal, what the agents have sent, and what the runs have printed. */
-export function Drawer({ dispatch, preferences, panels, isShort, isNarrow, runOutputs, logJob, probeMode }: Props) {
+export function Drawer({ dispatch, preferences, panels, isShort, isNarrow, runOutputs }: Props) {
   const { locale, theme } = preferences;
-  const showError = (err: unknown) => setAlert(errorText((key, vars) => translate(locale, key, vars), err));
-  const { logState, startLogJob, cancelLogJob } = logJob;
   const { wire, terminal } = useProjectData(openData);
   const { terminalId } = terminal;
   const drawerOpen = useAppStore(s => s.drawerOpen);
@@ -80,10 +72,6 @@ export function Drawer({ dispatch, preferences, panels, isShort, isNarrow, runOu
       onResizeTerminal={handleResizeTerminal}
       wireRecords={wire}
       runOutputs={runOutputs}
-      logState={logState}
-      showBenchControls={probeMode}
-      onRunLoad={() => void startLogJob().catch(showError)}
-      onCancelLoad={() => void cancelLogJob().catch(showError)}
     />
   );
 }

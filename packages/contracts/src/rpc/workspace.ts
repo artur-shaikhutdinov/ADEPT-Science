@@ -11,11 +11,6 @@ import { returns, optional, text, requiredText, numeric, projectId, unsubscribe 
 
 /** Any text: an unknown terminal has an answer of its own, also an empty one. */
 const terminalId = z.string({ error: "terminalId is required" });
-const outputStreamId = z.string({ error: "streamId is required" }).min(1, { error: "streamId is required" });
-const maxChars = optional(z.number({ error: "maxChars must be a number" }));
-
-/** The end of an output stream, which the host keeps outside the journal. `totalBytes` counts all of it. */
-export type StreamTail = { streamId: string; data: string; totalBytes: number };
 
 export const workspaceMethods = {
   /** At most 500 entries. The host refuses a path that leads out of the project, also through a link. */
@@ -89,15 +84,4 @@ export const workspaceMethods = {
     errors: ["PROJECT_NOT_OPEN"],
   }),
   "terminal.unsubscribe": unsubscribe,
-  /** An unknown stream is empty. */
-  "stream.read": returns<StreamTail>()({
-    params: z.object({ projectId, streamId: outputStreamId, maxChars }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  /** The events have the `subscriptionId` as their stream ID: `streamId` is the output stream. */
-  "stream.subscribe": returns<StreamTail & { subscriptionId: string }>()({
-    params: z.object({ projectId, streamId: outputStreamId, maxChars }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "stream.unsubscribe": unsubscribe,
 };

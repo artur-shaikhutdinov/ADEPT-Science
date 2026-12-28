@@ -38,6 +38,7 @@ import { translate, type Locale } from "../i18n/index.ts";
 import type { ComparedEvidence } from "../lib/comparedResults.ts";
 import { decisionLine, outboxText, receiptText, retryText } from "../lib/decisionText.ts";
 import { deriveGitSurfaceState, parseUnifiedDiff } from "../lib/diffParser.ts";
+import { localizeCheckCriterion, localizeCheckName } from "../lib/localizeCheck.ts";
 import { requestsOf } from "../lib/dispatcher.ts";
 import type { GraphViewportState } from "../lib/scientificSelection.ts";
 import {
@@ -682,9 +683,6 @@ export function RightInspector(props: Props) {
               data-testid="attempt-filter-input"
               onChange={e => {
                 props.onChangeFilter(e.target.value);
-                requestAnimationFrame(() => {
-                  window.frameComplete = true;
-                });
               }}
             />
 
@@ -724,7 +722,8 @@ export function RightInspector(props: Props) {
                       {(selectedDerived?.verification.checks ?? props.evidence.manifest.checks ?? []).map(c => (
                         <div key={`${c.name}-${c.engine ?? "m"}`} className="row-between" style={{ padding: "3px 0" }}>
                           <span>
-                            <strong>{c.name}</strong> · <span className="muted">{c.criterion}</span>
+                            <strong>{localizeCheckName(t, c.name)}</strong> ·{" "}
+                            <span className="muted">{localizeCheckCriterion(t, c.criterion)}</span>
                           </span>
                           <span className={`pill ${c.passed ? "ok" : "danger"}`}>
                             {c.passed ? t("center.passed") : t("center.failed")} ({String(c.observed)})

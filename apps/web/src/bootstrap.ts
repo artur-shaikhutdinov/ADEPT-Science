@@ -16,7 +16,6 @@ export type BootstrapConfig = {
   initialProject?: string;
   clientKind: "desktop" | "web";
   platform?: string;
-  probeMode?: string;
 };
 
 declare global {
@@ -62,7 +61,6 @@ declare global {
       deleteSecret?: (envRef: string) => Promise<KeychainDeleteResult>;
       updateSecurityPolicy?: (patch: HostConfigPatch, expectedRevision?: number) => Promise<HostConfig>;
     };
-    frameComplete?: boolean;
   }
 }
 

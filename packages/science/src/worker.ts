@@ -76,6 +76,29 @@ worker['main']()
 `;
 
 /**
+ * Returns `r2: None` for constant `y` (`ss_tot == 0`) instead of `1.0`. Stands here rather than in `science_worker.py`
+ * because the digest of that file is the `sourceDigest` of every recorded run: see above.
+ */
+const CALIBRATION_FIT = `
+import sys
+with open(sys.argv[1], encoding='utf-8') as file:
+    worker = {'__name__': 'science_worker'}
+    exec(compile(file.read(), sys.argv[1], 'exec'), worker)
+fit = worker['action_metrology_calibration_fit']
+def calibration_fit(params):
+    result = fit(params)
+    ys = params.get('y') or []
+    if ys:
+        mean_y = sum(ys) / len(ys)
+        ss_tot = sum((float(v) - mean_y) ** 2 for v in ys)
+        if ss_tot == 0.0:
+            result['r2'] = None
+    return result
+worker['ACTIONS']['metrology.calibration_fit'] = calibration_fit
+worker['main']()
+`;
+
+/**
  * Runs each of the files once in one process, with a line of the input for each. So `science_worker.py` states the versions
  * of the very process in which the file after it calculates, and neither of them has to change: see above.
  */
@@ -263,7 +286,12 @@ export class ScienceWorkerClient {
     sigmaY?: number[] | null;
     model?: "linear" | "quadratic" | "power" | "exponential";
   }) {
-    return this.call<CalibrationFitResult>("metrology.calibration_fit", params as Record<string, unknown>);
+    return this.call<CalibrationFitResult>(
+      "metrology.calibration_fit",
+      params as Record<string, unknown>,
+      undefined,
+      CALIBRATION_FIT,
+    );
   }
 
   auditUnits(params: { source: string }) {

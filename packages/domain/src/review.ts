@@ -127,7 +127,7 @@ export function evaluateCandidateEligibility(
 ): {
   eligible: boolean;
   freshness: "current" | "stale" | "unknown";
-  reasons: Array<"stale" | "failed_checks" | "open_blocking_objections" | "rejected_by_review">;
+  reasons: Array<"stale" | "failed_checks" | "checks_incomplete" | "open_blocking_objections" | "rejected_by_review">;
   failedChecks: Array<{ name: string; engine: string; criterion: string; observed: number | string }>;
   openObjections: ReviewObjection[];
 } {
@@ -157,9 +157,12 @@ export function evaluateCandidateEligibility(
   const latestReview = attemptReviews.at(-1);
   const rejectedByReview = latestReview?.verdict === "reject";
 
-  const reasons: Array<"stale" | "failed_checks" | "open_blocking_objections" | "rejected_by_review"> = [];
+  const reasons: Array<
+    "stale" | "failed_checks" | "checks_incomplete" | "open_blocking_objections" | "rejected_by_review"
+  > = [];
   if (freshness !== "current") reasons.push("stale");
   if (failedChecks.length > 0) reasons.push("failed_checks");
+  else if (checks.length === 0) reasons.push("checks_incomplete");
   if (openObjections.length > 0) reasons.push("open_blocking_objections");
   if (rejectedByReview) reasons.push("rejected_by_review");
 

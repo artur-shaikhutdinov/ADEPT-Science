@@ -94,6 +94,7 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
 
   // What an older host has written about its terminals belongs to the user.
   const streamsDir = path.join(projectDir, ".adept", "streams");
+  fs.mkdirSync(streamsDir, { recursive: true });
   fs.writeFileSync(path.join(streamsDir, "term-old.log"), "old output");
 
   // 3. Interactive real PTY terminal.* push streaming, resize, UTF-8 Cyrillic, and replay-guard metadata
@@ -152,7 +153,6 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
     { projectId: opened.projectId },
   );
   assert.equal(closed.closed, true);
-  await server.openProject(projectDir).streams.close();
   assert.deepEqual(fs.readdirSync(streamsDir), ["term-old.log"]);
   assert.equal(fs.readFileSync(path.join(streamsDir, "term-old.log"), "utf8"), "old output");
 });

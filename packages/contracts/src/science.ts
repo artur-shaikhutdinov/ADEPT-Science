@@ -211,7 +211,7 @@ export type CalibrationFitResult = {
   chi2: number;
   dof: number;
   reducedChi2: number | null;
-  r2: number;
+  r2: number | null;
   residuals: number[];
   series: {
     x: number[];

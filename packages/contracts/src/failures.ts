@@ -61,6 +61,30 @@ export type UnsafeStart = {
 export type FileProblem = { fileProblem: "exists" | "contents"; file: string };
 
 /**
+ * `details` of INVALID_REQUEST when importing or indexing a dataset table fails, so the window can show a localized
+ * message instead of raw English worker text.
+ */
+export type ImportProblem = {
+  importProblem:
+    | "empty_table"
+    | "invalid_format"
+    | "invalid_encoding"
+    | "row_width"
+    | "invalid_cell"
+    | "line_too_long"
+    | "disk_space"
+    | "source_changed"
+    | "revision_conflict"
+    | "local_only"
+    | "invalid_upload"
+    | "invalid_base64"
+    | "invalid_dataset_id";
+  row?: number;
+  column?: string;
+  expectedType?: string;
+};
+
+/**
  * `details` of a failure because Zotero gives no answer: not the Zotero of this computer, or not its web service. With
  * TRANSPORT_ERROR it tells Zotero from the host. Without these details that code means that the host itself is lost.
  */
