@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type { HarnessProfile } from "../packages/contracts/src/index.ts";
-import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 import { BUILTIN_HARNESS_PROFILES, discoverHarnessModels, probeHarnessProfile } from "../packages/harness/src/index.ts";
 
 type Mode = "answers" | "fails" | "silent";
@@ -86,16 +86,16 @@ function setUp(t: TestContext, id: string, mode: Mode) {
   };
   /** Checks what the agent saw and that nothing is left of it. */
   const check = () => {
-    const seen: Seen = JSON.parse(fs.readFileSync(path.join(dir, "seen.json"), "utf8"));
-    t.after(() => {
-      if (isProcessAlive(seen.pid)) process.kill(seen.pid, "SIGKILL");
-    });
+    const file = path.join(dir, "seen.json");
+    const seen: Seen = JSON.parse(fs.readFileSync(file, "utf8"));
+    const agent = new WatchedProcess(seen.pid, fs.statSync(file).mtimeMs);
+    t.after(() => agent.kill());
     assert.notEqual(seen.cwd, start);
     assert.match(path.basename(seen.cwd), /^adept-agent-probe-/);
     assert.deepEqual(seen.files, []);
     assert.deepEqual(seen.folders, []);
     if (seen.session) assert.equal(seen.session, seen.cwd);
-    return seen;
+    return { ...seen, agent };
   };
   return { dir, profile, check };
 }
@@ -120,8 +120,8 @@ for (const mode of ["answers", "fails", "silent"] as const)
     const seen = check();
     if (mode === "silent") {
       // Windows ends only its cmd.exe in time, so the agent and the folder go a moment later.
-      for (let i = 0; i < 400 && (fs.existsSync(seen.cwd) || isProcessAlive(seen.pid)); i++) await pause(50);
-      assert.equal(isProcessAlive(seen.pid), false);
+      for (let i = 0; i < 400 && fs.existsSync(seen.cwd); i++) await pause(50);
+      assert.ok(await seen.agent.ends());
     }
     assert.equal(fs.existsSync(seen.cwd), false);
     assert.equal(cliVersion, mode === "answers" ? "probed 1.0.0" : null);

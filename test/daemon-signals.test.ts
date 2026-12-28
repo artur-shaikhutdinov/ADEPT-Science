@@ -11,7 +11,8 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DAEMON_EXIT } from "../apps/server/src/daemon-exit.ts";
 import { ensureHost, HostClient, HostServer } from "../apps/server/src/index.ts";
-import { isProcessAlive, probeSandbox } from "../packages/execution/src/index.ts";
+import { probeSandbox } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
@@ -64,7 +65,7 @@ async function connect(hostDir: string) {
 }
 
 /** Starts a run that prints one line and then sleeps; returns its PID once the host has the line. */
-async function startSleepingRun(hostDir: string, root: string): Promise<number> {
+async function startSleepingRun(hostDir: string, root: string): Promise<WatchedProcess> {
   const client = await connect(hostDir);
   const { projectId } = await client.request("host.projects.open", { root });
   fs.writeFileSync(path.join(root, "sleep.py"), "import time\nprint('STARTED', flush=True)\ntime.sleep(30)\n");
@@ -80,7 +81,7 @@ async function startSleepingRun(hostDir: string, root: string): Promise<number> 
     (await client.request("exec.run.logs", { attemptId: "run-1" }, { projectId })).text.includes("STARTED"),
   );
   client.close();
-  return pid;
+  return new WatchedProcess(pid);
 }
 
 /** Opens and closes a host and the project: both must be free. */
@@ -99,10 +100,10 @@ for (const signals of [["SIGTERM"], ["SIGINT"], ["SIGHUP"], ["SIGTERM", "SIGHUP"
     if (probeSandbox().driver === "none") return t.skip("no OS sandbox on this host");
     const { base, hostDir, daemon, exited, stderr } = startDaemon(t);
     const root = path.join(base, "proj");
-    const pid = await startSleepingRun(hostDir, root);
+    const run = await startSleepingRun(hostDir, root);
     for (const signal of signals) daemon.kill(signal);
     assert.deepEqual(await exited, { code: DAEMON_EXIT.stopped, signal: null }, stderr());
-    assert.equal(isProcessAlive(pid), false, "the run ended before the daemon did");
+    assert.equal(run.runs, false, "the run ended before the daemon did");
 
     await openNextHost(hostDir, root);
     const project = new Project(root);
@@ -149,7 +150,7 @@ test("a stuck run does not keep the daemon alive, and a client gets the next hos
   if (probeSandbox().driver === "none") return t.skip("no OS sandbox on this host");
   const { base, hostDir, daemon, exited, stderr } = startDaemon(t, stuckRuns(t));
   const root = path.join(base, "proj");
-  const pid = await startSleepingRun(hostDir, root);
+  const run = await startSleepingRun(hostDir, root);
   daemon.kill("SIGHUP");
   await until("the daemon stops listening", () => connectFails(hostDir));
   // The first SIGTERM after a SIGHUP does not cut the stop short.
@@ -165,12 +166,12 @@ test("a stuck run does not keep the daemon alive, and a client gets the next hos
     const { projectId } = await client.request("host.projects.open", { root });
     const { lifecycle } = await client.request("exec.run.status", { attemptId: "run-1" }, { projectId });
     assert.equal(lifecycle, "unknown");
-    await until("the stuck run ends", () => !isProcessAlive(pid));
+    assert.ok(await run.ends(), "the stuck run ends");
   } finally {
-    const { pid: nextPid } = await client.request("host.ping");
+    const daemon = new WatchedProcess((await client.request("host.ping")).pid);
     client.close();
-    process.kill(nextPid, "SIGTERM");
-    await until("the next daemon ends", () => !isProcessAlive(nextPid));
+    process.kill(daemon.pid, "SIGTERM");
+    assert.ok(await daemon.ends(), "the next daemon ends");
   }
 });
 
@@ -299,10 +300,10 @@ for (const [what, origin, fail] of FAILURES) {
 
     await ensureHost(hostDir);
     const next = await connect(hostDir);
-    const { pid } = await next.request("host.ping");
+    const daemon = new WatchedProcess((await next.request("host.ping")).pid);
     await next.request("host.shutdown");
     next.close();
-    await until("the next daemon ends", () => !isProcessAlive(pid));
+    assert.ok(await daemon.ends(), "the next daemon ends");
   });
 }
 

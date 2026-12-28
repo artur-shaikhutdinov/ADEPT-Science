@@ -9,7 +9,7 @@ import type { ChildProcess } from "node:child_process";
 import { HostClient, type HostServerOptions } from "../apps/server/src/index.ts";
 import { distinctObjectionIds } from "../apps/server/src/handlers/review.ts";
 import { canonical, digest, type EventRecord, type ServiceError } from "../packages/contracts/src/index.ts";
-import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { AcpTransport, OsKeychainStore, type HarnessManager, type ProbeEnv } from "../packages/harness/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
@@ -167,20 +167,20 @@ function agentFolders(t: TestContext) {
   return () => starts.mock.calls.map(call => call.arguments[0]);
 }
 
-/** The process IDs of the agents that start from now on. */
-function agentPids(t: TestContext) {
-  const pids: number[] = [];
+/** The agents that start from now on. */
+function startedAgents(t: TestContext) {
+  const agents: WatchedProcess[] = [];
   const { start } = AcpTransport.prototype;
   t.mock.method(
     AcpTransport.prototype,
     "start",
     async function (this: AcpTransport, ...args: Parameters<typeof start>) {
       const started = await start.apply(this, args);
-      pids.push((this as unknown as { child: ChildProcess }).child.pid!);
+      agents.push(new WatchedProcess((this as unknown as { child: ChildProcess }).child.pid!));
       return started;
     },
   );
-  return pids;
+  return agents;
 }
 
 async function until<T>(what: string, ready: () => T | undefined | null | false): Promise<T> {
@@ -874,7 +874,7 @@ test("review.dispatch: a turn that is cancelled, and an approval that the review
 
 test("review.dispatch: the reviewer has ended when the answer comes, however the review went", async t => {
   const { harness, call, dispatch, refused, journal } = await reviewHost(t);
-  const pids = agentPids(t);
+  const agents = startedAgents(t);
   /** Dispatches a review and, if there is something to do meanwhile, does it once the turn has started. */
   const review = async (testDirective: string, meanwhile?: (sessionId: string) => unknown) => {
     const answer = dispatch({ testDirective });
@@ -887,7 +887,7 @@ test("review.dispatch: the reviewer has ended when the answer comes, however the
   const cases: [label: string, run: () => Promise<unknown>, outcome: string][] = [
     ["an answer", () => review(""), "approve"],
     ["no valid answer", () => review("[FORCE_INVALID_REVIEW]"), "invalid"],
-    ["the agent dies", () => review("[SLOW]", () => process.kill(pids.at(-1)!, "SIGKILL")), "invalid"],
+    ["the agent dies", () => review("[SLOW]", () => agents.at(-1)!.kill()), "invalid"],
     ["cancelled", () => review("[SLOW]", sessionId => call("harness.turn.interrupt", { sessionId })), "inconclusive"],
     [
       "refused by the journal",
@@ -898,8 +898,8 @@ test("review.dispatch: the reviewer has ended when the answer comes, however the
   ];
   for (const [index, [label, run, outcome]] of cases.entries()) {
     assert.equal(await run(), outcome, label);
-    assert.equal(pids.length, index + 1, label);
-    assert.equal(isProcessAlive(pids[index]), false, label);
+    assert.equal(agents.length, index + 1, label);
+    assert.equal(agents[index].runs, false, label);
     const { sessionId, live } = harness.listSessions().at(-1)!;
     assert.equal(live, false, label);
     assert.ok((await call("harness.wire.read", { sessionId })).records.length > 0, label);
@@ -945,7 +945,7 @@ test("review.dispatch: the reviewer works in a folder of its own, which is gone 
 test("review.dispatch: at the time limit the review is recorded, then the turn and the agent end", async t => {
   const { project, harness, dispatch, call, eventsAfter } = await reviewHost(t);
   const timers = reviewTimers(t);
-  const pids = agentPids(t);
+  const agents = startedAgents(t);
   const summary = "Blind review execution failed: Blind reviewer turn timed out (60s)";
   const cases: [directive: string, start: string[], end: string[]][] = [
     ["[SLOW]", [], []],
@@ -970,7 +970,7 @@ test("review.dispatch: at the time limit the review is recorded, then the turn a
     );
     assert.equal(events.at(-1)!.data.outcome, "cancelled", testDirective);
     assert.equal(events[0].data.sessionId, answer.reviewerSessionId, testDirective);
-    assert.equal(isProcessAlive(pids.at(-1)!), false, testDirective);
+    assert.equal(agents.at(-1)!.runs, false, testDirective);
     assert.equal(harness.listApprovals().filter(a => !a.decision).length, 0, testDirective);
   }
   // Nothing of these reviews keeps the project open.
@@ -999,12 +999,12 @@ test("review.dispatch: a reviewer that cannot be closed does not change the revi
 
 test("host.projects.close right after a review waits for the end of the reviewer", async t => {
   const { root, project, dispatch, call } = await reviewHost(t);
-  const pids = agentPids(t);
+  const agents = startedAgents(t);
   const closed = new Promise<boolean>((resolve, reject) => {
     project.onCommit(e => {
       if (e.type !== "AdversarialReviewRecorded") return;
       // The agent has answered, but it has not ended yet.
-      call("host.projects.close").then(() => resolve(isProcessAlive(pids[0])), reject);
+      call("host.projects.close").then(() => resolve(agents[0].runs), reject);
     });
   });
   const { reviewId } = await dispatch();
@@ -1017,11 +1017,11 @@ test("host.projects.close right after a review waits for the end of the reviewer
 
 test("close() during a review: the reviewer ends first, and its failed turn is recorded as no verdict", async t => {
   const { root, server, harness, dispatch } = await reviewHost(t);
-  const pids = agentPids(t);
+  const agents = startedAgents(t);
   const answer = assert.rejects(dispatch({ testDirective: "[SLOW]" }), /connection closed/);
   await until("the turn starts", () => harness.listSessions().some(s => s.activeTurnId));
   await server.close();
-  assert.equal(isProcessAlive(pids[0]), false);
+  assert.equal(agents[0].runs, false);
   await answer;
   const project = new Project(root);
   const last = project.events.slice(-3).map(e => [e.type, e.data.outcome ?? e.data.verdict, e.data.summary]);

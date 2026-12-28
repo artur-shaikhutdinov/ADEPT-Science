@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { setTimeout as pause } from "node:timers/promises";
 import { isProcessAlive, ScriptSupervisor } from "../packages/execution/src/index.ts";
 import { identifyChild, isSameProcess } from "../packages/execution/src/process-identity.ts";
+import { WatchedProcess } from "./watched-process.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { leaveState } from "./run-state.ts";
 
@@ -69,11 +70,6 @@ function startBystander(t: TestContext): number {
     await exited;
   });
   return child.pid!;
-}
-
-async function ends(pid: number): Promise<boolean> {
-  for (let i = 0; i < 200 && isProcessAlive(pid); i++) await pause(50);
-  return !isProcessAlive(pid);
 }
 
 test("reconcile leaves a process alone when the state file is from a build that recorded only its PID", async t => {
@@ -154,9 +150,10 @@ test("reconcile ends the process of a run that a dead host left behind", async t
   const { scopeUnit: _, ...state } = readState("left");
   leaveState("left", state);
   assert.equal(state.pid, pid);
-  assert.ok(isProcessAlive(pid));
+  const run = new WatchedProcess(pid);
+  assert.ok(run.runs);
 
   assert.deepEqual(reconcile(), ["left"]);
-  assert.ok(await ends(pid), "the process of the run has ended");
+  assert.ok(await run.ends(), "the process of the run has ended");
   assert.equal(project.terminals.get("left")?.outcome, "unknown");
 });

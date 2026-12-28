@@ -38,7 +38,7 @@ function linuxIdentity(pid: number) {
 }
 
 /** The start time of a process on Windows or macOS in Unix ms, or null if the system does not tell it. */
-function processStartMs(pid: number): number | null {
+export function processStartMs(pid: number): number | null {
   const run = (file: string, args: string[], env = process.env) =>
     spawnSync(file, args, {
       encoding: "utf8",

@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { HarnessProfile, HarnessTransportKind, NormalizedTurnEvent } from "../packages/contracts/src/index.ts";
-import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 import { HarnessManager, type ProfileStore } from "../packages/harness/src/index.ts";
 import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
 import { CodexAppServerTransport } from "../packages/harness/src/transports/codex.ts";
@@ -149,8 +149,9 @@ for (const kind of ["acp", "codex"] as const) {
   test(`${kind}: a turn ends with its agent, also if a process that the agent has started goes on`, async t => {
     const { run } = await startTransport(t, kind);
     const { outcome, error, text } = await run("child");
-    const alive = isProcessAlive(Number(text));
-    if (alive) process.kill(Number(text));
+    const child = new WatchedProcess(Number(text));
+    const alive = child.runs;
+    child.kill();
     assert.deepEqual([outcome, error, alive], ["failed", closed, true]);
   });
 

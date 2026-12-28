@@ -8,7 +8,8 @@ import { setTimeout as pause } from "node:timers/promises";
 import { HostClient, HostServer } from "../apps/server/src/index.ts";
 import { Zotero } from "../apps/server/src/zotero.ts";
 import type { ServiceError } from "../packages/contracts/src/index.ts";
-import { isProcessAlive, probeSandbox, ScriptSupervisor } from "../packages/execution/src/index.ts";
+import { probeSandbox, ScriptSupervisor } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { LogJobs } from "../src/jobs.ts";
@@ -276,7 +277,7 @@ async function startSleepingRun(server: HostServer, root: string, attemptId: str
     grant: { timeoutMs: 30_000 },
   });
   await until("the script prints", () => rt.supervisor.logs(attemptId).text.includes("STARTED"));
-  return { rt, pid };
+  return { rt, run: new WatchedProcess(pid) };
 }
 
 /** What the journal of `root` says about the end of `attemptId`; no host may have the project open. */
@@ -320,7 +321,7 @@ test("close() cancels the active runs of all projects and keeps their output and
   } finally {
     await server.close();
   }
-  for (const { pid } of runs) assert.equal(isProcessAlive(pid), false, "the run ended before close() did");
+  for (const { run } of runs) assert.equal(run.runs, false, "the run ended before close() did");
   const expected = { outcome: "cancelled", reason: HOST_STOPPED, output: "STARTED" };
   for (const root of roots) assert.deepEqual(readAttempt(root, "run-1"), expected);
 
@@ -390,7 +391,7 @@ test("runs that do not end hold close() for one limit, and the next host marks t
     await server.close();
     signals?.restore();
   }
-  for (const { pid } of runs) assert.equal(isProcessAlive(pid), true, "the run is stuck");
+  for (const { run } of runs) assert.equal(run.runs, true, "the run is stuck");
 
   // The lock is free, and the next host ends what is left of the runs.
   const next = new HostServer(hostDir);
@@ -412,25 +413,26 @@ async function startLogJob(server: HostServer, root: string) {
   const { jobs } = server.openProject(root);
   const job = jobs.start(100_000, 100);
   await until("the job writes", () => job.grandchild && jobs.lines(job.id, 0).total);
-  return job;
+  return { job, worker: new WatchedProcess(job.pid), child: new WatchedProcess(job.grandchild) };
 }
 
 const readJob = (root: string) =>
   JSON.parse(fs.readFileSync(path.join(root, ".adept", "load", "latest.json"), "utf8")) as LogJob;
-type LogJob = Awaited<ReturnType<typeof startLogJob>>;
+type Started = Awaited<ReturnType<typeof startLogJob>>;
+type LogJob = Started["job"];
 
 test("close() cancels an active log job and keeps its lines and state", async t => {
   const base = tempDir(t);
   const root = path.join(base, "proj");
   const server = new HostServer(path.join(base, "host"));
-  let job: LogJob;
+  let started: Started;
   try {
-    job = await startLogJob(server, root);
+    started = await startLogJob(server, root);
   } finally {
     await server.close();
   }
-  assert.equal(isProcessAlive(job.pid), false, "the worker ended before close() did");
-  await until("the child of the worker ends", () => !isProcessAlive(job.grandchild));
+  assert.equal(started.worker.runs, false, "the worker ended before close() did");
+  assert.ok(await started.child.ends(), "the child of the worker ends");
   const saved = readJob(root);
   assert.equal(saved.state, "cancelled");
   assert.ok(saved.lines > 0);
@@ -449,7 +451,7 @@ test("a log job that does not end holds close() for the limit, and the next host
   const server = new HostServer(path.join(base, "host"));
   type Target = { requestKill: (pid: number) => void };
   let stub: { mock: { restore: () => void } } | undefined;
-  let job: LogJob | undefined;
+  let job: Started | undefined;
   try {
     job = await startLogJob(server, root);
     const timers = activeTimers();
@@ -459,7 +461,7 @@ test("a log job that does not end holds close() for the limit, and the next host
     const elapsed = performance.now() - started;
     assert.ok(elapsed > 4900 && elapsed < 9500, `close() took ${Math.round(elapsed)} ms`);
     assert.ok(activeTimers() <= timers, `${activeTimers() - timers} timers left`);
-    assert.equal(isProcessAlive(job.pid), true, "the job is stuck");
+    assert.equal(job.worker.runs, true, "the job is stuck");
 
     const next = new HostServer(path.join(base, "host"));
     try {
@@ -470,7 +472,8 @@ test("a log job that does not end holds close() for the limit, and the next host
   } finally {
     await server.close();
     stub?.mock.restore();
-    for (const pid of job ? [job.pid, job.grandchild] : []) if (isProcessAlive(pid)) process.kill(pid);
+    job?.worker.kill();
+    job?.child.kill();
     // The worker's end is saved by the old host; only then can the folder be removed.
     await until("the old host sees the end of its job", () => !/running|cancelling/.test(readJob(root).state));
   }

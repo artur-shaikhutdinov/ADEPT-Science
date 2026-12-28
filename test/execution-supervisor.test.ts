@@ -8,7 +8,7 @@ import { once } from "node:events";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient } from "../apps/server/src/index.ts";
-import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const HOST_DAEMON = fileURLToPath(new URL("../apps/server/src/daemon.ts", import.meta.url));
@@ -142,30 +142,25 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
   assert.ok(pids.root > 0 && pids.child > 0 && pids.grand > 0, JSON.stringify(pids));
   const hostPid = Number(treeStart.value.pid);
   const pidNamespaced = treeStart.value.sandbox?.driver === "bwrap";
-  assert.ok(hostPid > 0 && isProcessAlive(hostPid), "host supervisor PID should be alive");
-  if (!pidNamespaced) {
-    assert.ok(isProcessAlive(pids.root) && isProcessAlive(pids.child) && isProcessAlive(pids.grand));
-  }
+  assert.ok(hostPid > 0);
+  const tree = Object.entries({
+    "host sandbox process": hostPid,
+    // In a PID namespace these are not IDs of this system.
+    ...(pidNamespaced ? {} : { root: pids.root, child: pids.child, grandchild: pids.grand }),
+  }).map(([name, pid]) => ({ name, process: new WatchedProcess(pid) }));
+  const running = () => tree.filter(p => p.process.runs).map(p => p.name);
+  assert.deepEqual(
+    running(),
+    tree.map(p => p.name),
+  );
 
   const cancelled = runCli(hostDir, root, "run-cancel", "tree-cancel");
   assert.equal(cancelled.status, 0, JSON.stringify(cancelled));
   assert.equal(cancelled.value.lifecycle, "cancelled");
 
   // Confirm host sandbox process (and all 3 descendants on non-PID-namespaced OSes) exited and staging removed.
-  const deadDeadline = Date.now() + 5000;
-  while (
-    Date.now() < deadDeadline &&
-    (isProcessAlive(hostPid) ||
-      (!pidNamespaced && (isProcessAlive(pids.root) || isProcessAlive(pids.child) || isProcessAlive(pids.grand))))
-  ) {
-    await pause(40);
-  }
-  assert.equal(isProcessAlive(hostPid), false, "host sandbox process survived cancel");
-  if (!pidNamespaced) {
-    assert.equal(isProcessAlive(pids.root), false, "root survived cancel");
-    assert.equal(isProcessAlive(pids.child), false, "child survived cancel");
-    assert.equal(isProcessAlive(pids.grand), false, "grandchild survived cancel");
-  }
+  await Promise.all(tree.map(p => p.process.ends(5000)));
+  assert.deepEqual(running(), [], "survived cancel");
   assert.equal(fs.existsSync(path.join(root, ".adept", "runtime", "attempts", "tree-cancel", "in")), false);
 
   // 3. Uncertain attempt after daemon crash is reconciled to 'unknown' and NEVER silently relaunched.

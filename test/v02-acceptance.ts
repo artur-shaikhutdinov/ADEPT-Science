@@ -8,8 +8,9 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient } from "../apps/server/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
-import { isProcessAlive, probeSandbox } from "../packages/execution/src/index.ts";
+import { probeSandbox } from "../packages/execution/src/index.ts";
 import { digest } from "../packages/contracts/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const HOST_DAEMON = fileURLToPath(new URL("../apps/server/src/daemon.ts", import.meta.url));
@@ -181,16 +182,16 @@ try {
     await pause(40);
   }
   assert.ok(pR && pC && pG);
+  // In a PID namespace the reported IDs are not IDs of this system.
+  const tree = [hostCancelPid, ...(pidNamespaced ? [] : [pR, pC, pG])].map(pid => new WatchedProcess(pid));
   const cancelRes = cli(root, "run-cancel", "v02-cancel-1");
   assert.equal(cancelRes.status, 0);
   assert.equal(cancelRes.value.lifecycle, "cancelled");
   await pause(200);
-  assert.equal(isProcessAlive(hostCancelPid), false);
-  if (!pidNamespaced) {
-    assert.equal(isProcessAlive(pR), false);
-    assert.equal(isProcessAlive(pC), false);
-    assert.equal(isProcessAlive(pG), false);
-  }
+  assert.deepEqual(
+    tree.map(p => p.runs),
+    tree.map(() => false),
+  );
   record({
     scenario: "process-tree-cancellation",
     hostPid: hostCancelPid,

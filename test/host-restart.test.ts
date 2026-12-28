@@ -18,6 +18,7 @@ import {
 } from "../apps/server/src/index.ts";
 import { WS_HOST_FAILED, type RpcReqFrame } from "../packages/contracts/src/index.ts";
 import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 
 const g = globalThis as any;
 g.window ??= globalThis;
@@ -122,10 +123,10 @@ async function hostAnswers(hostDir: string) {
 async function stopHost(hostDir: string) {
   try {
     const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
-    const { pid } = await client.request("host.ping");
+    const host = new WatchedProcess((await client.request("host.ping")).pid);
     await client.request("host.shutdown");
     client.close();
-    await until("the next host ends", () => !isProcessAlive(pid));
+    assert.ok(await host.ends(), "the next host ends");
   } catch {
     // None runs any more.
   }
