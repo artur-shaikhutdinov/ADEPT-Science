@@ -11,7 +11,7 @@ export function PaperFolderExport({
 }: {
   t: Translate;
   disabled: boolean;
-  /** The preview makes a PDF, and a project has one TeX run at a time. */
+  /** A PDF is being made already, and a project has one TeX run at a time. */
   texBusy: boolean;
   /** Set while this export makes its PDF. */
   cancel?: () => void;
