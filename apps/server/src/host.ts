@@ -981,12 +981,11 @@ export class HostServer {
     const unsubHarnessEvent = harness.onEvent(tellEventSubs);
     const streams = new StreamHub(project.dir);
     const unsubHarnessWire = harness.onWire(rec => {
-      streams.append(`wire-${rec.sessionId}`, JSON.stringify(rec) + "\n");
       for (const fn of harnessWireSubs.values()) {
         try {
           fn(rec);
         } catch {
-          // A subscriber that throws must not stop the others; the record is already in the wire stream.
+          // A subscriber that throws must not stop the others; the record is already in the wire log of the session.
         }
       }
     });

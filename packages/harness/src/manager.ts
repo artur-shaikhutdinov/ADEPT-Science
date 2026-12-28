@@ -44,6 +44,7 @@ import { parseAcpSessionModels, readCodexConfiguredDefault } from "./models.ts";
 import { computeExecutableDigest, probeHarnessProfile, resolveExecutable, type ProbeEnv } from "./probe.ts";
 import { createReviewFolder, withoutProjectPath, type AgentFolder } from "./review-folder.ts";
 import { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts";
+import { limitWireFolder, limitWireLog, olderWireLog, wireLogOf } from "./wire-log.ts";
 import { AcpTransport } from "./transports/acp.ts";
 import { CodexAppServerTransport } from "./transports/codex.ts";
 import { StreamJsonTransport } from "./transports/stream-json.ts";
@@ -676,10 +677,10 @@ export class HarnessManager {
   /** The wire log of a session: a file in the folder of the wire logs, or one that is not there yet. */
   private wireFile(sessionId: string): string {
     assertSessionId(sessionId);
-    const file = path.join(this.wireDir, `${sessionId}.ndjson`);
+    const file = wireLogOf(this.wireDir, sessionId);
     const inside = path.dirname(file) === this.wireDir;
     // The project can come from somebody else, and a link in it can lead anywhere.
-    const linked = [path.dirname(this.wireDir), this.wireDir, file].find(place =>
+    const linked = [path.dirname(this.wireDir), this.wireDir, file, olderWireLog(file)].find(place =>
       fs.lstatSync(place, { throwIfNoEntry: false })?.isSymbolicLink(),
     );
     if (!inside || linked) {
@@ -909,6 +910,7 @@ export class HarnessManager {
     const requestedModel = manualModelPin ? input.model!.trim() : profileDefaultModel || preferredVerified;
 
     fs.mkdirSync(this.wireDir, { recursive: true });
+    limitWireFolder(this.wireDir, this.sessions.keys());
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
     const wireSeqRef = { seq: 0 };
 
@@ -1160,6 +1162,7 @@ export class HarnessManager {
       },
     });
 
+    limitWireLog(live.wirePath);
     live.activeTurnId = turnId;
     const turnThreadId = input.threadId ?? live.threadId;
     const turn: ActiveTurn = {
@@ -2109,8 +2112,10 @@ export class HarnessManager {
 
   readWire(sessionId: string, afterSeq = 0, limit = 200): WireRecord[] {
     const file = this.wireFile(sessionId);
-    if (!fs.existsSync(file)) return [];
-    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
+    const lines = [olderWireLog(file), file]
+      .filter(part => fs.existsSync(part))
+      .flatMap(part => fs.readFileSync(part, "utf8").split(/\r?\n/))
+      .filter(Boolean);
     const out: WireRecord[] = [];
     for (const line of lines) {
       try {

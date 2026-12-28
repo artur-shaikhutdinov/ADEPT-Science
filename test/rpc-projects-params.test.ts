@@ -581,7 +581,7 @@ test("terminal.subscribe and stream.subscribe: which events come, and nothing st
     assert.equal(await outcome("terminal.subscribe", params, meta), "INVALID_REQUEST");
   assert.deepEqual([runtime.terminalSubs.size, cleanups()], [0, 0]);
 
-  // `stream.*`: the host keeps the raw messages of an agent under `wire-` and the ID of the session.
+  // `stream.*`: older hosts kept the raw messages of an agent under `wire-` and the ID of the session.
   const id = "wire-s1";
   runtime.streams.append(id, "abc");
   const { subscriptionId, ...first } = await web.send("stream.subscribe", { streamId: id }, meta);
