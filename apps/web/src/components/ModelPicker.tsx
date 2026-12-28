@@ -495,17 +495,19 @@ export function ModelPicker(props: Props) {
             </div>
 
             <div className="model-picker-footer" data-testid="model-picker-footer">
-              <div className="lang-group" title={t("picker.optionsNote")}>
-                <button type="button" className="active" disabled>
-                  <span>{t("picker.speedStandard")}</span>
-                </button>
-                <button type="button" disabled>
-                  <Zap size={11} />
-                  <span>{t("picker.speedFast")}</span>
-                </button>
-              </div>
+              {activeChoice?.supportsFast && (
+                <div className="lang-group" title={t("picker.optionsNote")} data-testid="picker-speed">
+                  <button type="button" className="active" disabled>
+                    <span>{t("picker.speedStandard")}</span>
+                  </button>
+                  <button type="button" disabled>
+                    <Zap size={11} />
+                    <span>{t("picker.speedFast")}</span>
+                  </button>
+                </div>
+              )}
 
-              <div className="row">
+              <div className="row" style={{ marginLeft: "auto" }}>
                 <Shield size={12} className="muted" />
                 <select
                   aria-label={t("settings.permissionPolicyTitle")}
