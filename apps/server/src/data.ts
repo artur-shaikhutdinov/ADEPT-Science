@@ -339,9 +339,9 @@ export function sourceKind(ref: unknown): "artifact" | "dataset" {
   return artifact ? "artifact" : "dataset";
 }
 /**
- * Refuses a column that the table does not have. The worker finds it too, but only at work: it says "x is not in list", and
- * a calibration has a failed run in the journal by then. A column that the method does not read is not looked at, because
- * the window sends its whole view with every request.
+ * Refuses a column that the table does not have, and for a calibration also one of text. The worker finds both too, but only
+ * at work: it says "x is not in list", and a calibration has a failed run in the journal by then. A column that the method
+ * does not read is not looked at, because the window sends its whole view with every request.
  */
 function checkColumns(d: TableSource, method: string, q: RpcParams) {
   const known = new Set(d.columns.map(c => c.id));
@@ -365,6 +365,14 @@ function checkColumns(d: TableSource, method: string, q: RpcParams) {
   if (!plots && method !== "calibration.preview" && method !== "science.calibration.run") return;
   one("x");
   one("sigma");
+  // A run that an older version has made of numbers in a column of text can still be repeated.
+  if (!plots && !q.rerun)
+    for (const field of ["x", "y", "sigma"]) {
+      const c = d.columns.find(c => c.id === q[field]);
+      if (c?.type !== "string" && c?.type !== "datetime") continue;
+      const name = c.label === c.id ? `"${c.id}"` : `"${c.label}" (${c.id})`;
+      invalid(`${field} is the column ${name} of the type ${c.type}, and a calibration needs numbers`);
+    }
   // With `ys`, a plot reads `y` only to find the line that is meant.
   if (!plots || !q.ys?.length || (method === "plot.nearest" && !q.pickY)) one("y");
   if (plots) {

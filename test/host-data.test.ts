@@ -525,6 +525,62 @@ test("an unknown column is named before Python starts, and a calibration leaves 
   assert.ok((await ipc.call("data.export", { ...view, dest, rawBytes: true, columns: ["Y"] })).digest);
 });
 
+test("a calibration over a column of text is refused before Python starts, and the error names the column", async t => {
+  const { ipc, ws, written, project, calculated } = await calibrationHost(t);
+  const column = (id: string, type: "number" | "string" | "datetime" | "boolean", label = id) => ({
+    id,
+    label,
+    type,
+    nullable: false,
+  });
+  // The numbers of `n` could be read from the text, as a fit has done until now.
+  const columns = [
+    column("x", "number"),
+    column("y", "number"),
+    column("n", "string"),
+    column("c3", "string", "Sensor name"),
+    column("at", "datetime"),
+    column("ok", "boolean"),
+  ];
+  const day = (n: number) => `2026-01-0${n}`;
+  const source = seedDataset(
+    project,
+    "text",
+    columns,
+    ["x,y,n,Sensor name,at,ok", ...[1, 2, 3, 4].map(n => [n, 2 * n + (n % 2), n, "s" + n, day(n), n % 2])].join("\n"),
+  );
+  const fit = { source, x: "x", y: "y", model: "linear" };
+  const before = written();
+  for (const { name, refused } of [ipc, ws])
+    for (const method of [RUN, "calibration.preview"])
+      for (const [params, message] of [
+        [{ x: "c3" }, 'x is the column "Sensor name" (c3) of the type string'],
+        [{ y: "c3" }, 'y is the column "Sensor name" (c3) of the type string'],
+        [{ sigma: "c3" }, 'sigma is the column "Sensor name" (c3) of the type string'],
+        [{ y: "n" }, 'y is the column "n" of the type string'],
+        [{ x: "at" }, 'x is the column "at" of the type datetime'],
+      ] as const)
+        assert.deepEqual(
+          await refused(method, { ...fit, ...params }, { requestId: "text" }),
+          ["INVALID_REQUEST", `${message}, and a calibration needs numbers`],
+          `${method} ${name}`,
+        );
+  assert.deepEqual([written(), calculated()], [before, 0]);
+  assert.equal((await ws.call(RUN, { ...fit, y: "ok" }, { requestId: "text" })).report.n, 4);
+});
+
+test("a run over a column of text that an older version made can be repeated", async t => {
+  const { ws, project, calculated } = await calibrationHost(t);
+  const columns = ["x", "n"].map(id => ({ id, label: id, type: "number" as const, nullable: false }));
+  const source = seedDataset(project, "old", columns, "x,n\n1,2\n2,4\n3,7\n");
+  const { attemptId } = await ws.call(RUN, { source, x: "x", y: "n", model: "linear" }, { requestId: "old" });
+  // The same run, as if the column had been declared as text.
+  const registered = project.events.find(e => e.data.nodeId === "ep:dataset:old:1")!;
+  (registered.data.data as { columns: { type: string }[] }).columns[1].type = "string";
+  assert.equal((await ws.call(RERUN, { attemptId }, { requestId: "again" })).passed, true);
+  assert.equal(calculated(), 2);
+});
+
 test("the check of the units says for which columns it has assumed a unit", async t => {
   const { ws, project } = await calibrationHost(t);
   const observed = async (units: [string?, string?, string?], label = "Voltage") => {
