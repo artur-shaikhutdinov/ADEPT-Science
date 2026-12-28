@@ -1092,6 +1092,16 @@ export class HarnessManager {
     }
   }
 
+  /** The journal refuses such a turn as well, but only when it starts. */
+  private assertPinnedModel(live: LiveSession, pinnedModel: string | null | undefined) {
+    if (!live.model || !pinnedModel || pinnedModel === live.model) return;
+    throw new ServiceError(
+      "MODEL_PIN_VIOLATION",
+      `Session model is pinned to '${live.model}'; cannot switch silently to '${pinnedModel}'`,
+      { sessionId: live.sessionId, pinnedModel: live.model, requestedModel: pinnedModel },
+    );
+  }
+
   /** `queued`: the message came by queue or steer, and the host puts it into the chat. */
   async sendTurn(input: SendTurnInput, { queued = false } = {}) {
     this.project.assertHealthy();
@@ -1105,6 +1115,8 @@ export class HarnessManager {
       enforcePermissionCeiling(policy.maxPermissionCeiling, live.permissionMode);
     }
     this.assertPrompt(input.prompt);
+    // Before the journal has that an approved plan is executed.
+    this.assertPinnedModel(live, input.pinnedModel);
 
     if (input.threadId) live.threadId ??= input.threadId;
     const turnId = input.turnId || randomUUID();
@@ -1794,6 +1806,7 @@ export class HarnessManager {
     const live = this.openSession(input.sessionId);
     this.assertNewTurn(input);
     this.assertPrompt(input.prompt);
+    this.assertPinnedModel(live, input.pinnedModel);
     if (!live.activeTurnId) {
       return await this.sendTurn(input, { queued: true });
     }
@@ -1805,6 +1818,7 @@ export class HarnessManager {
     this.assertNewTurn(input);
     // Before the running turn is stopped for it.
     this.assertPrompt(input.prompt);
+    this.assertPinnedModel(live, input.pinnedModel);
     live.steering = true;
     try {
       if (live.activeTurnId) {
