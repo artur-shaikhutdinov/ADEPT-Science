@@ -114,6 +114,7 @@ test("B1: with an attempt R2 in two projects, no late answer or event of one sho
       data().change(projectId, { sequence });
       void readResults(client, projectId, async () => {});
     },
+    approvalsChanged: () => {},
     savedChat: () => new Promise(() => {}),
     settleTurns: () => {},
     chatsSaving: () => {},

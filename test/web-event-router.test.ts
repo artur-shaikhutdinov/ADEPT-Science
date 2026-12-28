@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { createEventRouter } from "../apps/web/src/lib/eventRouter.ts";
 import { ThreadSessionRegistry, type ActiveTurnRecord } from "../apps/web/src/lib/sessionRegistry.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
@@ -38,6 +39,7 @@ function windowOf(open: string | null) {
     inbox: note("inbox"),
     settings: note("settings"),
     projectChanged: note("projectChanged"),
+    approvalsChanged: note("approvalsChanged"),
     savedChat: (projectId, threadId) => {
       const { promise, resolve, reject } = Promise.withResolvers<ResearchThread>();
       const answer = (items: unknown[] = []) => resolve({ threadId, items } as ResearchThread);
@@ -110,16 +112,39 @@ test("the inbox, the settings, wire records and terminal text each go to their o
 
 test("only the journal of the open project makes the window read it again", () => {
   const w = windowOf("A");
-  w.send("journal.event", { type: "ReviewCommitted", projectId: "A", seq: 5 }, { seq: 6 });
-  w.send("journal.event", { type: "ReviewCommitted", projectId: "A", seq: 7 });
-  w.send("journal.event", { type: "ReviewCommitted", projectId: "B", seq: 9 }, { seq: 9 });
+  w.send("journal.event", { type: "Accepted", projectId: "A", seq: 5 }, { seq: 6 });
+  w.send("journal.event", { type: "Accepted", projectId: "A", seq: 7 });
+  w.send("journal.event", { type: "Accepted", projectId: "B", seq: 9 }, { seq: 9 });
   assert.deepEqual(w.news(), [
     ["projectChanged", "A", 6],
     ["projectChanged", "A", 7],
   ]);
   w.open = null;
-  w.send("journal.event", { type: "ReviewCommitted", projectId: "A", seq: 8 });
+  w.send("journal.event", { type: "Accepted", projectId: "A", seq: 8 });
   assert.deepEqual(w.news(), []);
+});
+
+test("the approvals are read again for each event that may change them (#206)", () => {
+  const w = windowOf("A");
+  const read = (type: string) => {
+    w.send("journal.event", { type, projectId: "A", seq: 1, data: {} });
+    return w.news().some(([name]) => name === "approvalsChanged");
+  };
+  const domain = (file: string) => fs.readFileSync(new URL(`../packages/domain/src/${file}`, import.meta.url), "utf8");
+  const known = [...domain("validate-event.ts").matchAll(/case "(\w+)"/g)].map(([, type]) => type);
+  assert.ok(known.length > 30);
+  const about = known.filter(read);
+  for (const type of ["ApprovalRequested", "ApprovalResolved", "TurnCompleted", "SessionPermissionLowered", "NewOne"])
+    assert.ok(read(type), type);
+  assert.ok(
+    about.every(type => /^(Approval|Session|Turn|Plan)/.test(type)),
+    about.join(),
+  );
+
+  // The part of the reducer for each event: those that touch the approvals are among the ones above.
+  const parts = domain("apply-event.ts").split(/(?=if \(e\.type === )/);
+  const touching = parts.filter(p => p.includes("state.approvals")).map(p => /^if \(e\.type === "(\w+)"/.exec(p)?.[1]);
+  assert.deepEqual(touching, ["ApprovalRequested", "ApprovalResolved"]);
 });
 
 test("the end of a turn brings its saved chat, unless this window waits for the answer itself", async () => {

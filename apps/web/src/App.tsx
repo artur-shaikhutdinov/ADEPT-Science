@@ -219,8 +219,8 @@ function AppInner() {
             changeProject(pid, { sequence });
             void commands.updateResults(pid);
             void decisions.refreshOutbox(pid);
-            void refreshApprovals(pid);
           },
+          approvalsChanged: pid => void refreshApprovals(pid),
           savedChat: (projectId, threadId) => client.request("thread.history", { threadId }, { projectId }),
           settleTurns: chats.settleTurns,
           showText: chats.showTurn,
@@ -276,6 +276,8 @@ function AppInner() {
           }
           if (targetProjectId) {
             await commands.projects.open(targetProjectId);
+            // One may have been decided between the loss of the connection and the new subscription.
+            if (mounted) await refreshApprovals(targetProjectId);
           }
         };
 
