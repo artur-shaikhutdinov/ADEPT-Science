@@ -1,8 +1,11 @@
 import {
   deduplicateScientificChecks,
+  type DecisionHistoryEntry,
+  type DecisionStatus,
   type Receipt,
   type ReviewObjection,
 } from "../../../../packages/contracts/src/browser.ts";
+import { openDecisions } from "./reviewDecision.ts";
 
 export type CheckLike = {
   name: string;
@@ -22,6 +25,7 @@ export type AttemptSummaryLike = {
   freshness?: string;
   review?: string | null;
   receipt?: Receipt | null;
+  decisionHistory?: DecisionHistoryEntry[];
   published?: boolean;
   primaryValue?: number | null;
   primaryUnit?: string | null;
@@ -45,6 +49,10 @@ export type DerivedScientificStatuses = {
   verification: VerificationSummary;
   decision: {
     status: "pending" | "accepted" | "rejected";
+    /** What the user can do now, whatever the checks say. */
+    open: DecisionStatus[];
+    /** Pending again, since the last decision was withdrawn (#110). */
+    withdrawn: boolean;
     actor?: string | null;
     seq?: number;
     reason?: string;
@@ -109,6 +117,8 @@ export function deriveScientificStatuses(
   const decStatus: "pending" | "accepted" | "rejected" =
     revRaw === "accepted" ? "accepted" : revRaw === "rejected" ? "rejected" : "pending";
 
+  const open = openDecisions(attempt);
+
   const openBlockingObjections = objections.filter(
     o => o.targetAttempt === attempt.id && o.severity === "blocking" && o.status === "open",
   );
@@ -120,7 +130,7 @@ export function deriveScientificStatuses(
   if (verStatus === "failed") acceptBlockers.push("failed_checks");
   else if (verStatus === "incomplete" || verStatus === "no_data") acceptBlockers.push("checks_incomplete");
   if (openBlockingObjections.length > 0) acceptBlockers.push("open_blocking_objections");
-  if (decStatus !== "pending") acceptBlockers.push("already_decided");
+  if (decStatus !== "pending" && !open.includes("Accepted")) acceptBlockers.push("already_decided");
 
   const canAccept = acceptBlockers.length === 0;
   const eligibleForQuantitativeComparison =
@@ -139,6 +149,8 @@ export function deriveScientificStatuses(
     },
     decision: {
       status: decStatus,
+      open,
+      withdrawn: attempt.review === "Withdrawn",
       actor: attempt.receipt?.actor ?? null,
       seq: attempt.receipt?.seq,
       reason: attempt.receipt?.reason,

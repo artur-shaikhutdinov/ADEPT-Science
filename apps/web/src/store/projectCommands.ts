@@ -52,7 +52,7 @@ type DecisionNews = {
 };
 
 /**
- * Sends a decision about a result. It is in the outbox before it is sent, and a retry has the same request ID, so the host
+ * Sends a decision about a result, or its withdrawal. It is in the outbox before it is sent, and a retry has the same request ID, so the host
  * commits it once.
  */
 export async function sendDecision(
@@ -69,19 +69,20 @@ export async function sendDecision(
       await saveOutboxEntry(entry);
       await showOutbox();
     }
-    const receipt = await send(
-      "review.submit",
-      {
-        bindingId: entry.bindingId,
-        candidate,
-        decision,
-        requestId,
-        expectedAccepted: entry.expectedAccepted,
-        expectedTarget: entry.expectedTarget,
-        ...(entry.reason ? { reason: entry.reason } : {}),
-      },
-      { requestId },
-    );
+    const { bindingId, expectedAccepted, expectedTarget, reason } = entry;
+    const request = { bindingId, candidate, requestId, expectedAccepted, expectedTarget };
+    const receipt =
+      entry.decision === "Withdrawn"
+        ? await send(
+            "review.withdraw",
+            { ...request, withdrawnEventId: entry.withdrawnEventId, reason: entry.reason },
+            { requestId },
+          )
+        : await send(
+            "review.submit",
+            { ...request, decision: entry.decision, ...(reason ? { reason } : {}) },
+            { requestId },
+          );
     await clearOutboxEntry(projectId, requestId);
     await showOutbox();
     await news.committed(receipt);

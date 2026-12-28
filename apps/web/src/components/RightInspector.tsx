@@ -25,6 +25,7 @@ import type {
   ClientOutboxEntry,
   ComparisonReport,
   Decision,
+  DecisionStatus,
   GraphSnapshot,
   Receipt,
   ReviewObjection,
@@ -53,7 +54,7 @@ export type InspectorTab = "evidence" | "manuscript" | "diff" | "graph" | "noteb
 
 export type ReviewConflictBanner = {
   candidate: string;
-  attemptedDecision: Decision;
+  attemptedDecision: DecisionStatus;
   winningReceipt?: Receipt | null;
   message: string;
 };

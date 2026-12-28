@@ -3,7 +3,7 @@ import { beforeEach, mock, test, type TestContext } from "node:test";
 import { createDecisionCommands } from "../apps/web/src/lib/decisionCommands.ts";
 import { DECISION_HOLD_MS } from "../apps/web/src/lib/reviewDecision.ts";
 import { useBanners } from "../apps/web/src/store/banners.ts";
-import { setReason, useDecisions } from "../apps/web/src/store/decisions.ts";
+import { setReason, setWithdrawReason, useDecisions } from "../apps/web/src/store/decisions.ts";
 import { listOutboxEntries } from "../apps/web/src/store/outbox.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import { app, data, fakeHost, openTwoProjects, text } from "./web-command-fixture.ts";
@@ -91,6 +91,87 @@ test("a rejection needs a reason, and takes the one that was typed for this resu
   assert.equal(params.reason, "units");
   ok({ ...receipt, decision: "Rejected" });
   await until(() => !app().busy);
+});
+
+/** R1 is accepted and published, R3 is rejected. */
+const decided = (projectId: string) => {
+  const by = (eventId: string) => ({ receipt: { eventId } });
+  const attempts = [
+    { id: "R1", review: "Accepted", published: true, ...by("e1") },
+    { id: "R2", review: "pending" },
+    { id: "R3", review: "Rejected", ...by("e3") },
+  ];
+  return { projectId, bindingId: "b", target: "t", accepted: "R1", attempts } as never;
+};
+
+test("a withdrawal is sent at once and once, with its own reason (#110)", async t => {
+  const { host, refreshed, decisions } = theWindow(t);
+  data().change("A", { summary: decided("A") });
+  setReason("R1", "of a rejection");
+  assert.equal(decisions.withdraw("R1"), false, "it needs a reason");
+  setWithdrawReason("R1", " wrong solver ");
+  setWithdrawReason("R2", "nothing to withdraw");
+  assert.equal(decisions.withdraw("R2"), false);
+  assert.equal(decisions.withdraw("R1"), true);
+  assert.equal(decisions.withdraw("R1"), false, "it is being sent");
+  assert.equal(held(), null, "there is no hold");
+  const { params, meta, ok } = await host.next("review.withdraw");
+  const { requestId, ...fields } = params;
+  assert.deepEqual(fields, {
+    bindingId: "b",
+    candidate: "R1",
+    withdrawnEventId: "e1",
+    expectedAccepted: "R1",
+    expectedTarget: "t",
+    reason: "wrong solver",
+  });
+  assert.deepEqual(meta, { projectId: "A", requestId });
+  ok({ candidate: "R1", decision: "Withdrawn", actor: "me", seq: 8 });
+  await until(() => !app().busy);
+  assert.equal(host.sent.length, 0);
+  assert.equal(notice()?.text, text("inspector.withdrawalLine", { candidate: "R1", actor: "me", seq: 8 }));
+  assert.deepEqual(refreshed, ["A", "inbox"]);
+  const { reasons, withdrawReasons } = useDecisions.getState();
+  assert.deepEqual([reasons.R1, withdrawReasons.R1], ["", ""], "the next decision starts without a reason");
+  assert.equal(withdrawReasons.R2, "nothing to withdraw");
+});
+
+test("nothing is withdrawn during a hold, or while the results are of the project before (#110)", t => {
+  const { host, decisions } = theWindow(t);
+  data().change("A", { summary: decided("A") });
+  setWithdrawReason("R3", "right file");
+  decisions.decide("R2", "Accepted", "x");
+  assert.equal(decisions.withdraw("R3"), false);
+  decisions.undo();
+  data().openProject("B");
+  assert.equal(decisions.withdraw("R3"), false);
+  data().change("B", { summary: decided("B") });
+  assert.equal(decisions.withdraw("R3"), false, "the graph is still of A");
+  assert.deepEqual([host.sent.length, app().busy], [0, false]);
+});
+
+test("a withdrawal whose answer was lost is asked for, in its project (#110)", async t => {
+  const { host, decisions } = theWindow(t);
+  data().change("A", { summary: decided("A") });
+  setWithdrawReason("R3", "right file");
+  decisions.withdraw("R3");
+  const sent = await host.next("review.withdraw");
+  data().openProject("B");
+  sent.fail(new Error("gone"));
+  await until(() => !app().busy);
+  const { requestId } = sent.params;
+  const refresh = decisions.refreshOutbox("A");
+  for (const { requestId: other } of await listOutboxEntries("A")) {
+    const { meta, ok } = await host.next("journal.receipt");
+    assert.equal(meta.projectId, "A");
+    ok(other === requestId ? { candidate: "R3", decision: "Withdrawn", actor: "me", seq: 9 } : null);
+  }
+  await refresh;
+  assert.deepEqual(notice(), {
+    projectId: "A",
+    text: text("inspector.withdrawalLine", { candidate: "R3", actor: "me", seq: 9 }),
+  });
+  assert.ok(!(await listOutboxEntries("A")).some(e => e.requestId === requestId));
 });
 
 test("Undo sends nothing", t => {

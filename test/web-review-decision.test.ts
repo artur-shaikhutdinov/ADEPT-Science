@@ -5,10 +5,12 @@ import {
   acceptPreview,
   awaitsDecision,
   buildDecisionEntry,
+  buildWithdrawalEntry,
   DECISION_HOLD_MS,
   DecisionHold,
   isLegacyReasonlessReject,
   normalizeReason,
+  openDecisions,
   reasonProblem,
   SerialReviewSender,
   REVIEW_REASON_MAX,
@@ -53,6 +55,53 @@ test("a candidate whose decision was withdrawn can be decided in the window agai
     [],
   );
   assert.deepEqual([decision.status, canAccept], ["pending", true]);
+});
+
+test("a decision in force can be withdrawn, and a result accepted earlier can be accepted again (#110)", () => {
+  const open = (review: string | null, published = false) => openDecisions({ review, published });
+  assert.deepEqual(open("pending"), ["Accepted", "Rejected"]);
+  assert.deepEqual(open("Withdrawn"), ["Accepted", "Rejected"]);
+  assert.deepEqual(open("Rejected"), ["Withdrawn"]);
+  assert.deepEqual(open("Accepted", true), ["Withdrawn"]);
+  assert.deepEqual(open("Accepted"), ["Accepted"], "a later acceptance replaced this one");
+  assert.deepEqual(open(null), [], "there is no result");
+
+  const attempt = { id: "R1", execution: "complete", freshness: "current", checks: [{ name: "period", passed: true }] };
+  const derived = (more: object) => deriveScientificStatuses({ ...attempt, ...more }, []);
+  assert.equal(derived({ review: "Accepted", published: false }).canAccept, true);
+  const published = derived({ review: "Accepted", published: true });
+  assert.deepEqual([published.canAccept, published.acceptBlockers], [false, ["already_decided"]]);
+  const stale = derived({ review: "Accepted", published: false, freshness: "stale" });
+  assert.deepEqual([stale.canAccept, stale.acceptBlockers], [false, ["stale"]]);
+  assert.deepEqual(derived({ review: "Rejected" }).acceptBlockers, ["already_decided"]);
+});
+
+test("a withdrawal names the decision that it withdraws, and what the user saw (#110)", () => {
+  const receipt = { eventId: "event-of-R1" } as never;
+  const decided = (more: object): ReviewSummaryLike => ({
+    ...summary,
+    attempts: summary.attempts.map(a => (a.id === "R1" ? { ...a, ...more } : a)),
+  });
+  const build = (from: ReviewSummaryLike, reason: string | undefined = " wrong solver ") =>
+    buildWithdrawalEntry(from, "R1", reason, "req", new Date(0));
+  const accepted = decided({ review: "Accepted", published: true, receipt });
+  assert.deepEqual(build(accepted), {
+    projectId: "p1",
+    bindingId: "oscillator.period",
+    candidate: "R1",
+    decision: "Withdrawn",
+    withdrawnEventId: "event-of-R1",
+    expectedAccepted: "R1",
+    expectedTarget: "rev-2",
+    requestId: "req",
+    reason: "wrong solver",
+    createdAt: "1970-01-01T00:00:00.000Z",
+  });
+  assert.ok(build(decided({ review: "Rejected", receipt })));
+  assert.equal(build(accepted, "  "), null, "a reason is required");
+  assert.equal(build(accepted, "x".repeat(REVIEW_REASON_MAX + 1)), null);
+  assert.equal(build(decided({ review: "Accepted", published: false, receipt })), null, "not in force");
+  assert.equal(build(decided({ review: "Withdrawn", receipt: null })), null);
 });
 
 test("FUN-02: Accept preview names the binding, the value it replaces and the new value [US-070]", () => {

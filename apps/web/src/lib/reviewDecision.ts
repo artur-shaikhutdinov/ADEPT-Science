@@ -3,6 +3,10 @@ import {
   REVIEW_REASON_MAX,
   type ClientOutboxEntry,
   type Decision,
+  type DecisionOutboxEntry,
+  type DecisionStatus,
+  type Receipt,
+  type WithdrawalOutboxEntry,
 } from "../../../../packages/contracts/src/browser.ts";
 
 /**
@@ -10,7 +14,8 @@ import {
  *   1. a confirm step: Reject needs a reason, Accept shows the binding and the value it replaces;
  *   2. a 10 s hold in memory, with Undo and Send now; nothing is written to the outbox or sent during the hold;
  *   3. the existing outbox path (outbox write, `review.submit`, receipt) once the hold ends.
- * Decisions stay final in the journal: Undo only works before anything is sent.
+ * Undo only works before anything is sent. After that a decision can only be withdrawn (#110), which is an event of its own:
+ * it needs a reason, and is sent as soon as it is confirmed.
  */
 export const DECISION_HOLD_MS = 10_000;
 export { REVIEW_REASON_MAX };
@@ -22,6 +27,9 @@ type AttemptLike = {
   bindingAccepted?: string | null;
   primaryValue?: number | null;
   primaryUnit?: string | null;
+  review?: string | null;
+  published?: boolean;
+  receipt?: Receipt | null;
 };
 
 export type ReviewSummaryLike = {
@@ -35,6 +43,16 @@ export type ReviewSummaryLike = {
 /** Whether a candidate can be decided: it never was, or its decision was withdrawn (#110). */
 export function awaitsDecision(review: string | null | undefined): boolean {
   return review === "pending" || review === "Withdrawn";
+}
+
+/**
+ * What the user can do about a result as it stands (#110). An acceptance that a later one replaced cannot be withdrawn, since
+ * it is not in force, but the result can be accepted again. Whether its checks allow that is another question.
+ */
+export function openDecisions({ review, published }: Pick<AttemptLike, "review" | "published">): DecisionStatus[] {
+  if (awaitsDecision(review)) return ["Accepted", "Rejected"];
+  if (review === "Rejected" || (review === "Accepted" && published)) return ["Withdrawn"];
+  return review === "Accepted" ? ["Accepted"] : [];
 }
 
 /** The trimmed reason if it is a valid rejection reason, otherwise null. */
@@ -99,7 +117,7 @@ export function buildDecisionEntry(
   rawReason: string | undefined,
   requestId: string,
   now: Date,
-): ClientOutboxEntry | null {
+): DecisionOutboxEntry | null {
   const reason = decision === "Rejected" ? normalizeReason(rawReason) : null;
   if (decision === "Rejected" && !reason) return null;
   const attempt = summary.attempts.find(row => row.id === candidate);
@@ -114,12 +132,35 @@ export function buildDecisionEntry(
   };
 }
 
+/** The outbox entry that withdraws the decision in force on `candidate`, or null if there is none or the reason is missing. */
+export function buildWithdrawalEntry(
+  summary: ReviewSummaryLike,
+  candidate: string,
+  rawReason: string | undefined,
+  requestId: string,
+  now: Date,
+): WithdrawalOutboxEntry | null {
+  const attempt = summary.attempts.find(row => row.id === candidate);
+  const reason = normalizeReason(rawReason);
+  if (!reason || !attempt?.receipt || !openDecisions(attempt).includes("Withdrawn")) return null;
+  return {
+    projectId: summary.projectId,
+    ...expectations(summary, attempt),
+    candidate,
+    decision: "Withdrawn",
+    withdrawnEventId: attempt.receipt.eventId,
+    requestId,
+    reason,
+    createdAt: now.toISOString(),
+  };
+}
+
 /** An outbox entry written before FUN-02: a Reject with no reason, which the host now refuses. */
 export function isLegacyReasonlessReject(entry: ClientOutboxEntry): boolean {
   return entry.decision === "Rejected" && !isRejectionReason(entry.reason);
 }
 
-export type HeldDecision = { entry: ClientOutboxEntry; heldAt: number; deadline: number };
+export type HeldDecision = { entry: DecisionOutboxEntry; heldAt: number; deadline: number };
 
 export type HoldClock = {
   now(): number;
@@ -141,11 +182,11 @@ export class DecisionHold {
   private held: HeldDecision | null = null;
   private timer: unknown = null;
   private readonly listeners = new Set<(held: HeldDecision | null) => void>();
-  private readonly commit: (entry: ClientOutboxEntry) => void;
+  private readonly commit: (entry: DecisionOutboxEntry) => void;
   private readonly holdMs: number;
   private readonly clock: HoldClock;
 
-  constructor(commit: (entry: ClientOutboxEntry) => void, holdMs = DECISION_HOLD_MS, clock: HoldClock = systemClock) {
+  constructor(commit: (entry: DecisionOutboxEntry) => void, holdMs = DECISION_HOLD_MS, clock: HoldClock = systemClock) {
     this.commit = commit;
     this.holdMs = holdMs;
     this.clock = clock;
@@ -161,7 +202,7 @@ export class DecisionHold {
   }
 
   /** Starts the hold. Returns false, and changes nothing, if another decision is already held. */
-  hold(entry: ClientOutboxEntry): boolean {
+  hold(entry: DecisionOutboxEntry): boolean {
     if (this.held) return false;
     const heldAt = this.clock.now();
     this.held = { entry, heldAt, deadline: heldAt + this.holdMs };
@@ -171,19 +212,19 @@ export class DecisionHold {
   }
 
   /** Drops the held decision; nothing is sent. Returns what was dropped. */
-  undo(): ClientOutboxEntry | null {
+  undo(): DecisionOutboxEntry | null {
     return this.release();
   }
 
   /** Ends the hold early (or on expiry) and hands the decision to `commit`. */
-  sendNow(): ClientOutboxEntry | null {
+  sendNow(): DecisionOutboxEntry | null {
     const entry = this.release();
     if (entry) this.commit(entry);
     return entry;
   }
 
   /** Drops the held decision if it belongs to another project than `projectId`. Returns what was dropped. */
-  dropUnlessProject(projectId: string | null): ClientOutboxEntry | null {
+  dropUnlessProject(projectId: string | null): DecisionOutboxEntry | null {
     if (!this.held || this.held.entry.projectId === projectId) return null;
     return this.release();
   }
@@ -194,7 +235,7 @@ export class DecisionHold {
     this.listeners.clear();
   }
 
-  private release(): ClientOutboxEntry | null {
+  private release(): DecisionOutboxEntry | null {
     if (this.timer !== null) this.clock.clearTimeout(this.timer);
     this.timer = null;
     const entry = this.held?.entry ?? null;
