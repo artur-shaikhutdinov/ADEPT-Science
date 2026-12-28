@@ -715,15 +715,41 @@ test("V-06.1 JCGM 100/101 Metrology Engine: correlated GUM vs MC, near-zero guar
   assert.ok(fit.r2 !== null && fit.r2 > 0.99);
   assert.equal(fit.residuals.length, 5);
   assert.ok(fit.svg.includes("<svg"));
+  assert.ok(fit.svg.includes("R2="));
+  for (const u of Object.values(fit.uncertainties)) {
+    assert.ok(typeof u === "number" && Number.isFinite(u));
+  }
 
-  // Constant-y calibration fit has undefined R² (ss_tot == 0) rather than 1.0 (#208)
-  const flatFit = await worker.calibrationFit({
+  // Constant-y calibration fits have undefined R² (null), omit R2= in SVG, and sanitize non-finite covariance/uncertainties (#208, #212)
+  const flatWeighted = await worker.calibrationFit({
     x: [1, 2, 3, 4],
     y: [5, 5, 5, 5],
     sigmaY: [0.1, 0.1, 0.1, 0.1],
     model: "linear",
   });
-  assert.equal(flatFit.r2, null);
+  assert.equal(flatWeighted.r2, null);
+  assert.ok(!flatWeighted.svg.includes("R2="));
+
+  const constantCases = [
+    { x: [1, 2, 3, 4, 5], y: [5, 5, 5, 5, 5] },
+    { x: [1, 2, 3, 4, 5, 6, 7], y: [2.2, 2.2, 2.2, 2.2, 2.2, 2.2, 2.2] },
+    { x: [1, 2, 3], y: [0.1, 0.1, 0.1] },
+    { x: [1, 2, 3, 4, 5, 6], y: [0.1, 0.1, 0.1, 0.1, 0.1, 0.1] },
+    { x: [1, 2, 3, 4, 5], y: [9.81, 9.81, 9.81, 9.81, 9.81] },
+  ];
+  for (const c of constantCases) {
+    const res = await worker.calibrationFit({ x: c.x, y: c.y, model: "linear" });
+    assert.equal(res.r2, null, `expected r2 === null for y=${JSON.stringify(c.y)}`);
+    assert.ok(!res.svg.includes("R2="), `expected SVG to omit R2= for y=${JSON.stringify(c.y)}`);
+    for (const u of Object.values(res.uncertainties)) {
+      assert.ok(u === null || (typeof u === "number" && Number.isFinite(u)));
+    }
+    for (const row of res.covarianceMatrix) {
+      for (const cell of row) {
+        assert.ok(cell === null || (typeof cell === "number" && Number.isFinite(cell)));
+      }
+    }
+  }
 
   // 5. AST unit audit: distinguishes error vs warning
   const auditBad = await worker.auditUnits({
