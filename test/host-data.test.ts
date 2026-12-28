@@ -525,6 +525,38 @@ test("an unknown column is named before Python starts, and a calibration leaves 
   assert.ok((await ipc.call("data.export", { ...view, dest, rawBytes: true, columns: ["Y"] })).digest);
 });
 
+test("the check of the units says for which columns it has assumed a unit", async t => {
+  const { ws, project } = await calibrationHost(t);
+  const observed = async (units: [string?, string?, string?], label = "Voltage") => {
+    const id = "u" + project.events.length;
+    const columns = units.map((unit, i) => ({
+      id: "xys"[i],
+      label: i ? "xys"[i] : label,
+      type: "number" as const,
+      nullable: false,
+      ...(unit ? { unit } : {}),
+    }));
+    const rows = ["x,y,s", "1,2,1", "2,4,1", "3,7,1", "4,8,1"].map(row => row.split(",").slice(0, units.length));
+    const source = seedDataset(project, id, columns, rows.join("\n"));
+    const fit = { source, x: "x", y: "y", model: "linear", ...(units.length > 2 ? { sigma: "s" } : {}) };
+    const { attemptId } = await ws.call(RUN, fit, { requestId: id });
+    const check = project.results.get(attemptId)!.checks.find(({ name }) => name === "Units")!;
+    assert.equal(check.passed, true);
+    return check.observed;
+  };
+  assert.equal(await observed(["V", "K"]), "V, K");
+  assert.equal(await observed(["V", "K", "K"]), "V, K, K");
+  // Somebody has said that it is dimensionless.
+  assert.equal(await observed(["1", "K"]), "1, K");
+  assert.equal(await observed([undefined, "K"]), '1 (assumed: "Voltage" has no unit), K');
+  assert.equal(
+    await observed([undefined, undefined, undefined]),
+    '1 (assumed: "Voltage" has no unit), 1 (assumed: "y" has no unit), 1 (assumed: "s" has no unit)',
+  );
+  // The longest name of a column.
+  assert.match(String(await observed([undefined, "K"], "V".repeat(256))), /^1 \(assumed: "V{256}" has no unit\), K$/);
+});
+
 test("science.calibration.run: equal requests at the same time are calculated once", async t => {
   const { ipc, ws, written, journal, fit, python, calculated } = await calibrationHost(t);
   const meta = { requestId: "calibrate-1" };

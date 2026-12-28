@@ -780,7 +780,10 @@ async function calibration(
   };
   checkFree();
   const sourceDigest = p.put(fs.readFileSync(script));
-  const units = [q.x, q.y, q.sigma].filter(Boolean).map(k => d.columns.find(c => c.id === k)?.unit || "1");
+  const fitted = [q.x, q.y, q.sigma]
+    .filter(Boolean)
+    .map(k => d.columns.find(c => c.id === k) ?? invalid("Unknown column"));
+  const units = fitted.map(c => c.unit || "1");
   const out = path.join(p.dir, uid() + ".csv");
   const bindingId = calibrationBinding([d.datasetId || d.digest, q.x, q.y, q.model]);
   const target = p.json(calibrationInputs(q));
@@ -1003,7 +1006,8 @@ async function calibration(
         {
           name: "Units",
           criterion: "Pint parsing and sigma compatibility",
-          observed: units.join(", "),
+          // A column without a unit counts as dimensionless, and nobody has said that it is.
+          observed: fitted.map(c => c.unit || `1 (assumed: "${c.label}" has no unit)`).join(", "),
           passed: units.length >= 2,
           engine: "units",
         },
