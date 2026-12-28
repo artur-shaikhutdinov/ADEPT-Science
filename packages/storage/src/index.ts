@@ -43,6 +43,7 @@ import {
   buildProjectSummary,
   compareAttempts,
   createProjectState,
+  eventSchemaOf,
   listPendingInboxItems,
   queryGraphNodes,
   type GraphFilter,
@@ -75,10 +76,11 @@ const DEFAULT_SEGMENT_MAX_BYTES = 16 * 1024 * 1024;
 /**
  * The format of `snapshot-head.json`. A build that opens a project from it does not look at the events in it again, so an
  * older build would take over a state made by events that it does not know, instead of refusing the project with
- * PROJECT_TOO_NEW. Another format makes it replay the journal. So this changes with every new event type, and with
- * the shape of ProjectState. "v063b" was the format before `BindingDecisionWithdrawn` (#110).
+ * PROJECT_TOO_NEW. Another format makes it replay the journal. So this changes with every new event type or event schema,
+ * with the shape of ProjectState, and when the same events give another state. The formats before were "v063b" and, with
+ * `BindingDecisionWithdrawn` (#110), "v063b-withdrawn".
  */
-const CHECKPOINT_SCHEMA = "v063b-withdrawn";
+const CHECKPOINT_SCHEMA = "v063b-reaccepted";
 
 const SEGMENT_FILE_RE = /^seg-(\d{6})\.ndjson$/;
 
@@ -438,6 +440,8 @@ export class Project {
       const snapshotPath = path.join(this.dir, "snapshot-head.json");
       let usedSnapshotDelta = false;
       let newlyIndexed = 0;
+      // Another build wrote the caches: the same events may give another graph now.
+      let otherFormat = false;
 
       if (indexExisted && fs.existsSync(snapshotPath)) {
         try {
@@ -453,6 +457,7 @@ export class Project {
             { value?: string } | undefined;
 
           const snap = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+          otherFormat = snap?.schema !== CHECKPOINT_SCHEMA;
           const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
           const count = typeof countRow?.n === "number" ? countRow.n : -1;
           const segPath = path.join(this.dir, "events", segmentFileName(Number(snap?.activeSegmentIndex ?? 1)));
@@ -578,7 +583,7 @@ export class Project {
         this.setMeta("project_id", this.projectId);
         this.setMeta("head_fingerprint", "");
         this.setMeta("index_schema", "v063b");
-      } else if (appliedSeq < loaded.length) {
+      } else if (appliedSeq < loaded.length || otherFormat) {
         this.index.exec("BEGIN");
       }
 
@@ -599,7 +604,7 @@ export class Project {
             throw Error(`Cannot replay ${source}: ${(error as Error).message}`);
           }
         }
-        if (!canIncremental) {
+        if (!canIncremental || otherFormat) {
           this.syncGraphTablesFull();
           this.index.exec("COMMIT");
         } else if (appliedSeq < loaded.length) {
@@ -950,8 +955,8 @@ export class Project {
         throw Error("Invalid event identity or checksum");
       }
     }
-    // After the checksum: only an intact record tells which build wrote it.
-    if (schema > 2) throw new UnknownEventError("event schema " + schema);
+    // After the checksum: only an intact record tells which build wrote it. One of schema 3 is known only where it belongs.
+    if (schema > eventSchemaOf(this.state, e)) throw new UnknownEventError("event schema " + schema);
     const d = e.data;
     if (e.fingerprint !== digest(canonical({ type: e.type, data: d }))) {
       throw Error("Journal fingerprint mismatch");
@@ -1123,7 +1128,7 @@ export class Project {
       throw new ServiceError("REQUEST_ID_REUSED", "Request identity conflict for " + requestId);
     }
     const original = {
-      schema: 2 as const,
+      schema: eventSchemaOf(this.state, { type, data }),
       projectId: this.projectId,
       eventId: randomUUID(),
       actor: userInfo().username,

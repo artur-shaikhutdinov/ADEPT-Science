@@ -28,6 +28,7 @@ import {
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { inboxApprovalId, toolKindText } from "../lib/approvals.ts";
+import { outboxText, retryText } from "../lib/decisionText.ts";
 import { PermissionList } from "./PermissionList.tsx";
 import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 
@@ -327,16 +328,10 @@ export function LeftRail(props: Props) {
                 <span className="pill warn">{t("inbox.outboxPendingBadge")}</span>
                 <span className="pill mono">{entry.candidate}</span>
               </div>
-              <div style={{ fontSize: 11.5 }}>
-                {t("inspector.noReceipt", {
-                  decision: entry.decision.toLowerCase(),
-                  candidate: entry.candidate,
-                  requestId: entry.requestId.slice(0, 8),
-                })}
-              </div>
+              <div style={{ fontSize: 11.5 }}>{outboxText(t, entry, entry.requestId.slice(0, 8))}</div>
               <button type="button" disabled={!props.connected} onClick={() => props.onRetryOutbox(entry)}>
                 <RotateCcw size={11} />
-                <span>{t("inspector.retryOriginal")}</span>
+                <span>{retryText(t, entry)}</span>
               </button>
             </div>
           ))}

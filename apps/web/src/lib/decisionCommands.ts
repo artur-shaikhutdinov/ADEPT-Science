@@ -1,35 +1,19 @@
 import type { ClientOutboxEntry, Decision, Receipt } from "../../../../packages/contracts/src/browser.ts";
 import type { Translate } from "../i18n/index.ts";
 import { setAlert, setNotice } from "../store/banners.ts";
-import { useDecisions } from "../store/decisions.ts";
+import { forgetReasons, useDecisions } from "../store/decisions.ts";
 import { sendDecision } from "../store/projectCommands.ts";
 import { openProjectId, ownResults, shownResults, useProjectData } from "../store/projectData.ts";
 import { decideObjection, reconcileOutbox } from "../store/projectQueries.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import type { WsTransportClient } from "../transport/client.ts";
+import { receiptText } from "./decisionText.ts";
 import type { Command, Dispatcher } from "./dispatcher.ts";
-import { buildDecisionEntry, DecisionHold, SerialReviewSender } from "./reviewDecision.ts";
-
-function formatReceiptNotice(t: Translate, r: Receipt): string {
-  const decNorm = (r.decision ?? "").toLowerCase();
-  const localizedDecision = (
-    decNorm === "accepted"
-      ? t("inspector.statusAccepted")
-      : decNorm === "rejected"
-        ? t("inspector.statusRejected")
-        : r.decision
-  ).toLowerCase();
-  return t("inspector.receiptLine", {
-    candidate: r.candidate,
-    decision: localizedDecision,
-    actor: r.actor ?? "unknown",
-    seq: r.seq,
-  });
-}
+import { buildDecisionEntry, buildWithdrawalEntry, DecisionHold, SerialReviewSender } from "./reviewDecision.ts";
 
 export type DecisionCommands = ReturnType<typeof createDecisionCommands>;
 
-/** Decisions about results: the hold with Undo, the outbox, and objections. */
+/** Decisions about results: the hold with Undo, withdrawals, the outbox, and objections. */
 export function createDecisionCommands(to: {
   dispatch: Dispatcher["dispatch"];
   client: () => Pick<WsTransportClient, "request"> | null;
@@ -40,6 +24,11 @@ export function createDecisionCommands(to: {
   const { dispatch, t, refreshResults, refreshInbox } = to;
   const { setBusy } = useAppStore.getState();
   let sending = false;
+
+  const committed = (projectId: string, receipt: Receipt) => {
+    forgetReasons(receipt.candidate);
+    setNotice(receiptText(t, receipt), projectId);
+  };
 
   // Runs one review send. SerialReviewSender makes sure only one runs at a time (FUN-02).
   const sendReview = async (entry: ClientOutboxEntry, isRetry: boolean) => {
@@ -52,14 +41,11 @@ export function createDecisionCommands(to: {
       try {
         await sendDecision(command, entry, isRetry, {
           committed: async receipt => {
-            setNotice(formatReceiptNotice(t, receipt), projectId);
+            committed(projectId, receipt);
             await Promise.all([refreshResults(projectId), refreshInbox()]);
           },
           refused: (code, message, winning) =>
-            setAlert(
-              `${code} · ${message}${winning?.decision ? " · " + formatReceiptNotice(t, winning) : ""}`,
-              projectId,
-            ),
+            setAlert(`${code} · ${message}${winning?.decision ? " · " + receiptText(t, winning) : ""}`, projectId),
           needsReason: () => setAlert(t("decision.legacyRejectCleared", { candidate, requestId }), projectId),
           unknown: message => setAlert(t("notice.reviewStatusCheck", { message }), projectId),
         });
@@ -81,6 +67,12 @@ export function createDecisionCommands(to: {
     }
     void sender.submit(entry, false);
   });
+  /** The results that the user sees, if they are all of the open project: a decision may follow from its graph too. */
+  const ownSummary = () => {
+    const data = useProjectData.getState();
+    const { summary } = shownResults(data);
+    return summary && ownResults(data) === summary.projectId ? summary : null;
+  };
 
   return {
     /** The window shows the hold from now on. Returns what ends that. */
@@ -95,15 +87,27 @@ export function createDecisionCommands(to: {
 
     /** FUN-02: the user confirmed a decision. Hold it for 10 s; returns false if nothing was held. */
     decide: (candidate: string, decision: Decision, returnFocusTo: string): boolean => {
-      const data = useProjectData.getState();
-      const { summary } = shownResults(data);
-      // Its graph too: whether a result can be accepted follows from the objections there.
-      if (!summary || ownResults(data) !== summary.projectId) return false;
+      const summary = ownSummary();
+      if (!summary) return false;
       const reason = useDecisions.getState().reasons[candidate];
       const entry = buildDecisionEntry(summary, candidate, decision, reason, crypto.randomUUID(), new Date());
       if (!entry) return false;
       useDecisions.setState({ returnFocusTo });
       return hold.hold(entry);
+    },
+
+    /**
+     * The user confirmed the withdrawal of a decision (#110). It is sent at once: a withdrawn decision can be made again.
+     * Returns false if nothing is sent.
+     */
+    withdraw: (candidate: string): boolean => {
+      const summary = ownSummary();
+      if (!summary || hold.current || sender.sending) return false;
+      const reason = useDecisions.getState().withdrawReasons[candidate];
+      const entry = buildWithdrawalEntry(summary, candidate, reason, crypto.randomUUID(), new Date());
+      if (!entry) return false;
+      void sender.submit(entry);
+      return true;
     },
 
     undo: () => {
@@ -133,14 +137,14 @@ export function createDecisionCommands(to: {
       setNotice(t("decision.droppedNotActive", { candidate }), null);
     },
 
-    /** The user sends a decision from the outbox again. */
+    /** The user sends a decision or a withdrawal from the outbox again. */
     retry: (entry: ClientOutboxEntry) => void sender.submit(entry, true),
     refreshOutbox: async (projectId: string) => {
       const client = to.client();
       if (!client || sending) return;
       await reconcileOutbox(client, projectId, receipt => {
         setAlert("");
-        setNotice(formatReceiptNotice(t, receipt), projectId);
+        committed(projectId, receipt);
       });
     },
 

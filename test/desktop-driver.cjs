@@ -369,6 +369,32 @@ function controls(action, payload) {
     decisionHold: byId("decision-hold-text")?.textContent ?? null,
     holdAnnounce: byId("decision-hold-announce")?.textContent ?? "",
     receiptR2: byId("receipt-R2")?.textContent ?? null,
+    // #110: withdrawing a decision. What each card offers now, its decisions, and the confirm step.
+    decisionButtons: [...document.querySelectorAll('.attempt-card [data-testid^="review-"]')]
+      .filter(el => !el.disabled)
+      .map(el => el.dataset.testid.slice("review-".length)),
+    withdrawnBadges: [...document.querySelectorAll('[data-testid^="withdrawn-"]')].map(el =>
+      el.dataset.testid.slice("withdrawn-".length),
+    ),
+    decisionHistory: Object.fromEntries(
+      [...document.querySelectorAll('[data-testid^="decision-history-"]')].map(el => [
+        el.dataset.testid.slice("decision-history-".length),
+        [...el.children].map(li => li.textContent),
+      ]),
+    ),
+    withdrawImpact: byId("decision-withdraw-impact")?.innerText ?? null,
+    conflictBanner: byId("review-conflict-banner")?.innerText ?? null,
+    // Nothing of the confirm step is cut off at the sides of the panel.
+    confirmFits: (() => {
+      const box = byId("decision-confirm")?.getBoundingClientRect();
+      if (!box) return null;
+      const pane = byId("right-inspector").getBoundingClientRect();
+      const inside = r => r.left >= pane.left - 1 && r.right <= Math.min(pane.right, window.innerWidth) + 1;
+      return (
+        inside(box) &&
+        [...byId("decision-confirm").querySelectorAll("*")].every(el => inside(el.getBoundingClientRect()))
+      );
+    })(),
     focused: document.activeElement?.dataset?.testid ?? document.activeElement?.tagName ?? null,
     stickyReject: byId("selected-reject-R2") ? !byId("selected-reject-R2").disabled : null,
     stickyAccept: byId("selected-accept-R2") ? !byId("selected-accept-R2").disabled : null,

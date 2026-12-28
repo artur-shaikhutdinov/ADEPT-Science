@@ -359,7 +359,6 @@ try {
     record({ scenario: "undo", sends: submits, card: end.receiptR2, receipt: r });
   });
 
-  // FUN-02: switching project during the hold drops the decision at once, even if the switch itself is slow.
   // #110: a candidate whose decision was withdrawn outside the window is decided in the window again.
   await scenario("withdrawn", async ({ hostDir, projectDir, screen }) => {
     const { target } = (await cli(hostDir, projectDir, "inspect")).value;
@@ -378,6 +377,192 @@ try {
     record({ scenario: "withdrawn", decisions });
   });
 
+  // #110: the user withdraws decisions in the window, also when the request or its answer is lost, or another client is first.
+  await scenario("withdraw", async ({ hostDir, projectDir, wire, screen, close, reopen }) => {
+    const inspect = async () => (await cli(hostDir, projectDir, "inspect")).value;
+    const { projectId, target } = await inspect();
+    const rpc = (method: string, params: Record<string, unknown>) =>
+      hostCall(hostDir, method, { requestId: method, ...params }, projectId);
+    // Two results for the inputs as they are now. R3 is published, and a document shows it.
+    await rpc("science.oscillator.run", { attemptId: "R3", stiffnessNm: 9 });
+    assert.equal((await cli(hostDir, projectDir, "accept", ["R3", target, "R1", "publish-R3"])).status, 0);
+    const document = { title: "Period of the pendulum", text: "Period ", language: "en" };
+    await rpc("manuscript.document.create", { manuscriptId: "paper", expectedRevision: 0, document });
+    const { revision, baseDigest } = await rpc("manuscript.document.get", { manuscriptId: "paper" });
+    const binding = { key: "period", attemptId: "R3", artifactId: "period" };
+    await rpc("manuscript.bind", { manuscriptId: "paper", expectedRevision: revision, baseDigest, binding });
+    const paper = async () =>
+      (await rpc("graph.snapshot", {})).nodes.findLast((n: any) => n.kind === "manuscript_fragment").freshness;
+    assert.equal(await paper(), "current");
+    const start = (await inspect()).sequence;
+
+    /** The requests of the window, and what becomes of the next one. */
+    const sent: { requestId: string; withdrawnEventId: string }[] = [];
+    let fate: "arrives" | "is lost" | "answer is lost" = "arrives";
+    let first: (() => Promise<unknown>) | null = null;
+    wire.hooks.before = async (r, src) => {
+      // This window must not learn it by asking for the receipt: that is for the next one.
+      if (src === "ws" && r.method === "journal.receipt") return fate !== "answer is lost";
+      if (src !== "ws" || r.method !== "review.withdraw") return true;
+      sent.push(r.params as (typeof sent)[number]);
+      await first?.();
+      return fate !== "is lost";
+    };
+    wire.hooks.after = async (r, _res, src) =>
+      !(src === "ws" && r.method === "review.withdraw" && fate === "answer is lost");
+    const type = (value: string) => screen().run("type", { id: "decision-reason", value });
+
+    // In a narrow window, with the keyboard: the button opens the question on Cancel, and Escape goes back.
+    const narrow = async () => {
+      const { viewportWidth, rightRailVisible } = await screen().run("setContentSize", [1024, 740]);
+      assert.ok(viewportWidth <= 1024);
+      if (!rightRailVisible) await screen().run("click", "toggle-right-rail");
+    };
+    await narrow();
+    const buttons = ["withdraw-R3", "accept-R2", "reject-R2"];
+    await screen().state(
+      s => s.sequence === `Event ${start}` && buttons.every(b => s.decisionButtons.includes(b)),
+      "R3 can be withdrawn",
+    );
+    await screen().run("focus", "review-withdraw-R3");
+    await screen().run("sendKey", "Space");
+    const asked = (candidate: string) =>
+      screen().state(
+        s =>
+          s.decisionConfirm === "Withdrawn" && s.focused === "decision-cancel" && s.withdrawImpact.includes(candidate),
+        "the question starts on Cancel",
+      );
+    let s = await asked("R3");
+    assert.match(s.withdrawImpact, /oscillator\.period is left without an accepted result/);
+    assert.match(s.withdrawImpact, /Period of the pendulum/);
+    assert.equal(s.confirmFits, true, "nothing is cut off");
+    assert.equal(s.confirmEnabled, false, "a reason is required");
+    await screen().run("sendKey", "Escape");
+    await screen().state(s => !s.decisionConfirm && s.focused === "review-withdraw-R3", "back on the button");
+    assert.deepEqual(sent, []);
+
+    // The request never arrives. After a restart of the window it is offered again, and is the same one.
+    await screen().run("click", "review-withdraw-R3");
+    await asked("R3");
+    await type("  ");
+    assert.equal((await screen().run("read")).confirmEnabled, false, "blanks are not a reason");
+    await type("wrong solver version");
+    fate = "is lost";
+    await screen().run("click", "decision-confirm-submit");
+    await until(
+      async () => sent.length,
+      n => n === 1,
+      "sent at once",
+    );
+    s = await screen().run("read");
+    assert.deepEqual([s.decisionHold, s.focused], [null, "attempt-card-R3"]);
+    assert.deepEqual(s.decisionButtons, [], "nothing else is decided meanwhile");
+    await close();
+    assert.equal((await inspect()).sequence, start);
+    fate = "arrives";
+    await reopen();
+    await narrow();
+    const { requestId } = sent[0]!;
+    s = await screen().state(s => s.pending?.includes(requestId), "the withdrawal waits");
+    assert.match(s.pending, /No receipt for the withdrawal of the decision on R3/);
+    assert.equal(sent.length, 1, "it is not sent by itself");
+    await screen().run("retry");
+    s = await screen().state(
+      s => !s.pending && s.withdrawnBadges.includes("R3") && s.decisionButtons.includes("accept-R3"),
+      "R3 withdrawn",
+    );
+    assert.ok(
+      s.status.some((t: string) => t.startsWith("Decision on R3 withdrawn by ")),
+      JSON.stringify(s.status),
+    );
+    assert.equal(s.decisionHistory.R3.length, 2);
+    assert.match(s.decisionHistory.R3[0], /^R3 accepted by /);
+    assert.match(s.decisionHistory.R3[1], /^Decision on R3 withdrawn by .+ · Reason: wrong solver version$/);
+    assert.deepEqual([sent.length, sent[1]!.requestId], [2, requestId]);
+    let now = await inspect();
+    assert.deepEqual([now.sequence, now.accepted, await paper()], [start + 1, null, "stale"]);
+
+    // The host has it, but its answer is lost: nothing is sent again.
+    await screen().run("reject", { reason: "wrong file" });
+    await screen().state(s => s.decisionButtons.includes("withdraw-R2"), "R2 rejected");
+    await screen().run("click", "review-withdraw-R2");
+    s = await asked("R2");
+    assert.doesNotMatch(s.withdrawImpact, /oscillator\.period/, "a rejection published nothing");
+    assert.match(s.withdrawImpact, /Reason: wrong file/);
+    await type("it was the right file");
+    fate = "answer is lost";
+    await screen().run("click", "decision-confirm-submit");
+    await until(
+      async () => (await inspect()).sequence,
+      n => n === start + 3,
+      "withdrawal of R2 committed",
+    );
+    await close();
+    fate = "arrives";
+    await reopen();
+    await narrow();
+    await screen().state(
+      s =>
+        !s.pending &&
+        s.withdrawnBadges.includes("R2") &&
+        s.status.some((t: string) => t.startsWith("Decision on R2 withdrawn by ")),
+      "its receipt was asked for",
+    );
+    assert.equal(sent.length, 3);
+
+    // R3 is accepted again, R2 replaces it, and R3 is accepted once more although it was never withdrawn since.
+    const accept = async (candidate: string) => {
+      await screen().state(s => s.decisionButtons.includes("accept-" + candidate), candidate + " can be accepted");
+      await screen().run("click", "review-accept-" + candidate);
+      await screen().state(s => s.decisionConfirm === "Accepted" && s.confirmEnabled, "accept confirm");
+      await screen().run("click", "decision-confirm-submit");
+      await screen().state(s => s.decisionHold, "hold");
+      await screen().run("click", "decision-hold-send-now");
+      await screen().state(s => s.decisionButtons.includes("withdraw-" + candidate), candidate + " accepted");
+      assert.equal((await inspect()).accepted, candidate);
+    };
+    await accept("R3");
+    await accept("R2");
+    s = await screen().run("read");
+    assert.deepEqual(
+      s.decisionButtons.filter((b: string) => b.endsWith("-R3")),
+      ["accept-R3"],
+    );
+    await accept("R3");
+
+    // In Russian. Another client withdraws the same decision first: the window says so, and nothing is withdrawn twice.
+    if (!(await screen().run("read")).leftRailVisible) await screen().run("click", "toggle-left-rail");
+    await screen().state(s => s.leftRailVisible, "left rail open");
+    await screen().run("click", "btn-open-settings");
+    await screen().run("click", "settings-tab-languages");
+    await screen().run("clickSelector", ".settings-card .lang-group button:nth-child(2)");
+    await screen().run("sendKey", "Escape");
+    await screen().state(s => !s.settingsOpen, "settings closed");
+    await narrow();
+    await screen().run("click", "review-withdraw-R3");
+    s = await asked("R3");
+    assert.match(s.withdrawImpact, /Привязка oscillator\.period останется без принятого результата/);
+    assert.equal(s.confirmFits, true, "nothing is cut off in Russian");
+    await type("второй раз");
+    now = await inspect();
+    const { eventId } = now.attempts.find((a: any) => a.id === "R3").receipt;
+    first = () => cli(hostDir, projectDir, "withdraw", ["R3", target, "R3", "cli-withdraw", eventId, "first"]);
+    await screen().run("click", "decision-confirm-submit");
+    s = await screen().state(s => s.conflictBanner && !s.pending, "the conflict is shown");
+    assert.match(s.conflictBanner, /Отзыв решения по R3 конфликтует/);
+    assert.match(s.alert, /REVIEW_CONFLICT/);
+    assert.equal(sent.at(-1)!.withdrawnEventId, eventId);
+    const end = await inspect();
+    assert.deepEqual([end.sequence, end.accepted], [now.sequence + 1, null]);
+    const history = end.attempts.find((a: any) => a.id === "R3").decisionHistory;
+    assert.deepEqual(
+      history.map((h: any) => h.decision),
+      ["Accepted", "Withdrawn", "Accepted", "Accepted", "Withdrawn"],
+    );
+    record({ scenario: "withdraw", sends: sent.length, history });
+  });
+
+  // FUN-02: switching project during the hold drops the decision at once, even if the switch itself is slow.
   await scenario("switch", async ({ hostDir, projectDir, wire, screen, reopen }) => {
     const other = path.join(path.dirname(projectDir), "other");
     // A second, empty project (a restored copy of the archive would share the project ID).

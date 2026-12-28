@@ -15,7 +15,9 @@ import {
   ServiceError,
   validatePermissionMode,
   verificationCheckSchema,
+  type Command,
   type EventRecord,
+  type EventSchema,
   type ProposedPlan,
   type ResultManifest,
 } from "../../contracts/src/index.ts";
@@ -32,6 +34,14 @@ const VALID_APPROVAL_DECISIONS: ReadonlySet<string> = new Set(["allow-once", "al
 
 /** An event that this build does not know. In a journal with valid checksums it comes from a newer build. */
 export class UnknownEventError extends Error {}
+
+/** The schema that the record of an event has, given the state before it. */
+export function eventSchemaOf(state: ProjectState, { type, data }: Pick<Command, "type" | "data">): EventSchema {
+  if (type !== "Accepted") return 2;
+  const attempt = String(data.attempt);
+  const binding = state.bindings.get(String(data.bindingId || defaultBindingId));
+  return (binding ? binding.decisions[attempt] : state.decisions.get(attempt)) === "Accepted" ? 3 : 2;
+}
 
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
@@ -291,13 +301,16 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       const status = binding ? binding.decisions[attempt] : state.decisions.get(attempt);
       // The receipt of the decision in force. That of a withdrawn one is gone, so the candidate counts as not decided.
       const receipt = binding?.reviews[attempt] ?? state.reviews.get(attempt);
+      // Accepted before, but not the published one any more: it can be published again, by a new acceptance.
+      const reaccepted =
+        e.type === "Accepted" && e.schema === 3 && status === "Accepted" && currentAccepted !== attempt;
       // An acceptance that a later one replaced is not in force: to withdraw it must not unbind its successor.
       const allowed =
         e.type === "BindingDecisionWithdrawn"
           ? isDecided(status) &&
             receipt?.eventId === d.withdrawnEventId &&
             (status === "Rejected" || currentAccepted === attempt)
-          : !isDecided(status);
+          : !isDecided(status) || reaccepted;
 
       if (!result || d.expectedAccepted !== currentAccepted || d.expectedTarget !== currentTarget || !allowed) {
         throw new ServiceError("REVIEW_CONFLICT", "Review conflict", {

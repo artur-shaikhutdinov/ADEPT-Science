@@ -250,14 +250,25 @@ export const objectionDecisionSchema = z.object({
 
 export type ObjectionDecision = z.infer<typeof objectionDecisionSchema>;
 
-export type ClientOutboxEntry = {
+type OutboxRequest = {
   projectId: string;
   requestId: string;
   bindingId: string;
   candidate: string;
-  decision: Decision;
   expectedTarget: string;
   expectedAccepted: string | null;
-  reason?: string;
   createdAt: string;
 };
+
+/** A decision that waits for its receipt, for `review.submit`. */
+export type DecisionOutboxEntry = OutboxRequest & { decision: Decision; reason?: string };
+
+/** A withdrawal that waits for its receipt, for `review.withdraw` (#110). */
+export type WithdrawalOutboxEntry = OutboxRequest & {
+  decision: "Withdrawn";
+  reason: string;
+  withdrawnEventId: string;
+};
+
+/** What a window keeps until the host has answered. Older windows only saved decisions, in the same form as now. */
+export type ClientOutboxEntry = DecisionOutboxEntry | WithdrawalOutboxEntry;

@@ -118,6 +118,34 @@ test("without an answer a decision stays in the outbox, and a retry has the same
   assert.deepEqual([await saved(), news], [0, [["committed", { seq: 7 }]]]);
 });
 
+test("a withdrawal is sent as one, and a retry is the same request (#110)", async () => {
+  const host = fakeHost();
+  const withdrawal = { decision: "Withdrawn", reason: "why", withdrawnEventId: "event" };
+  const { entry, news, send, saved } = decisionOf(host, withdrawal);
+  const { projectId: _, createdAt: _at, decision: _d, ...fields } = entry;
+  const first = send(false);
+  const lost = await host.next("review.withdraw");
+  assert.equal(await saved(), 1, "it is in the outbox before it is sent");
+  assert.deepEqual([lost.params, lost.meta], [fields, { projectId: "A", requestId: entry.requestId }]);
+  lost.fail(refusal("TRANSPORT_ERROR"));
+  await first;
+  assert.deepEqual([await saved(), news.splice(0)], [1, [["unknown", "TRANSPORT_ERROR!"]]]);
+
+  const again = send(true);
+  const second = await host.next("review.withdraw");
+  assert.deepEqual([second.params, second.meta], [lost.params, lost.meta]);
+  second.fail(refusal("REVIEW_CONFLICT", { review: "pending" }));
+  await again;
+  assert.equal(await saved(), 0);
+  assert.deepEqual(news, [["refused", "REVIEW_CONFLICT", "REVIEW_CONFLICT!", "pending"]]);
+  assert.deepEqual(data().of("A").reviewConflict, {
+    candidate: "R2",
+    attemptedDecision: "Withdrawn",
+    winningReceipt: null,
+    message: "REVIEW_CONFLICT!",
+  });
+});
+
 test("a decision that the host refuses for good leaves the outbox, and a conflict shows in its project", async () => {
   const host = fakeHost();
   const { news, send, saved } = decisionOf(host);

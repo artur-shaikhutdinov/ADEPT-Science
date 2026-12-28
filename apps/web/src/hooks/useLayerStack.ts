@@ -4,6 +4,8 @@ export const LAYER_PRIORITY = {
   DRAWER: 10,
   SETTINGS: 20,
   OVERLAY_PANE: 25,
+  /** A question inside a pane. */
+  CONFIRM: 28,
   SEARCH: 30,
   OVERLAY_DRAWER: 35,
   MODAL: 40,

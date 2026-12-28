@@ -7,7 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { bindingId, type Decision, type Receipt, type ServiceError } from "../packages/contracts/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
-import { SEGMENT } from "./journal-record.ts";
+import { appendRecord, SEGMENT } from "./journal-record.ts";
 import { seedResults, type TestContext } from "./rpc-fixture.ts";
 
 function setup(t: TestContext, seed: (project: Project) => void = seedResults) {
@@ -155,12 +155,6 @@ test("a withdrawn acceptance unbinds the binding, and the result before it does 
   assert.equal(project.compare("R2", "R3").left.review, "Withdrawn");
   assert.equal(project.compare("R2", "R3").acceptedAttempt, null);
 
-  // The acceptance of R1 was replaced and not withdrawn: R1 is decided, as before the withdrawal.
-  assert.equal(
-    codeOf(() => decide(project, "R1", "Accepted", "b1")),
-    "REVIEW_CONFLICT",
-  );
-
   // The same candidate again. Nothing was published in between.
   const again = decide(project, "R2", "Accepted", "a3");
   assert.equal(stateOf(project).accepted, "R2");
@@ -170,6 +164,116 @@ test("a withdrawn acceptance unbinds the binding, and the result before it does 
     attemptOf(project, "R2").decisionHistory?.map(h => h.decision),
     ["Accepted", "Withdrawn", "Accepted"],
   );
+});
+
+test("a result that was accepted before can be accepted again while it is not the published one", t => {
+  const { root, project, reopen } = setup(t);
+  const { target } = project;
+  const first = decide(project, "R1", "Accepted", "a1");
+  const second = decide(project, "R2", "Accepted", "a2");
+  project.withdrawDecision(withdrawal(project, second, "w2"));
+  assert.equal(
+    codeOf(() => decide(project, "R1", "Rejected", "r1")),
+    "REVIEW_CONFLICT",
+    "its acceptance was replaced and not withdrawn, so it cannot be rejected",
+  );
+  const again = decide(project, "R1", "Accepted", "a3");
+  assert.deepEqual([stateOf(project).accepted, project.accepted], ["R1", "R1"]);
+  assert.deepEqual([attemptOf(project, "R1").receipt, attemptOf(project, "R1").published], [again, true]);
+  assert.deepEqual(
+    attemptOf(project, "R1").decisionHistory?.map(h => [h.decision, h.eventId, h.previousAccepted]),
+    [
+      ["Accepted", first.eventId, null],
+      ["Accepted", again.eventId, null],
+    ],
+  );
+  assert.deepEqual(project.receipt(project.projectId, "a1"), first);
+  assert.equal(
+    codeOf(() => decide(project, "R1", "Accepted", "a4")),
+    "REVIEW_CONFLICT",
+    "it is the published one",
+  );
+  assert.equal(
+    codeOf(() => project.withdrawDecision(withdrawal(project, first, "w1"))),
+    "REVIEW_CONFLICT",
+    "the first acceptance is not the one in force",
+  );
+  // Also directly in the place of a published one.
+  decide(project, "R3", "Accepted", "a5");
+  assert.equal(stateOf(project).revisions.at(-1)?.previousAccepted, "R1");
+  decide(project, "R1", "Accepted", "a6");
+  assert.equal(stateOf(project).accepted, "R1");
+  project.withdrawDecision(withdrawal(project, decide(project, "R2", "Accepted", "a7"), "w7"));
+
+  // Only a result that may be accepted.
+  project.commit({ requestId: "t2", type: "TargetChanged", data: { target: project.json({ k: 9 }) } });
+  assert.equal(
+    codeOf(() => decide(project, "R1", "Accepted", "a8")),
+    "CANDIDATE_INELIGIBLE",
+  );
+  project.commit({ requestId: "t3", type: "TargetChanged", data: { target } });
+  project.recordAdversarialReview("rev-1/record", {
+    reviewId: "rev-1",
+    attempt: "R3",
+    reviewerProfileId: "human",
+    verdict: "request-changes",
+    summary: "Unit",
+    objections: [{ objectionId: "b1", severity: "blocking", category: "units", summary: "Unit" }],
+  });
+  assert.equal(
+    codeOf(() => decide(project, "R3", "Accepted", "a9")),
+    "CANDIDATE_INELIGIBLE",
+  );
+  const count = project.events.length;
+  const last = decide(project, "R1", "Accepted", "a10");
+  assert.equal(project.events.length, count + 1);
+  assert.deepEqual(project.receipt(project.projectId, "a10"), last);
+
+  // Only these records have the schema that an older build does not know.
+  const records = fs.readFileSync(path.join(root, SEGMENT), "utf8").trim().split("\n");
+  assert.deepEqual(
+    records.map(line => JSON.parse(line)).flatMap(e => (e.schema === 2 ? [] : [[e.schema, e.type, e.requestId]])),
+    [
+      [3, "Accepted", "a3"],
+      [3, "Accepted", "a6"],
+      [3, "Accepted", "a10"],
+    ],
+  );
+  const [summary, graph] = [project.summary(), project.graphSnapshot()];
+  assert.deepEqual([reopen().summary(), stateOf(reopen()).accepted], [summary, "R1"]);
+  for (const name of ["snapshot-head.json", "index.sqlite"]) {
+    const replayed = reopen();
+    replayed.close();
+    fs.rmSync(path.join(root, ".adept", name));
+    const from = JSON.parse(JSON.stringify([reopen().summary(), reopen().graphSnapshot()]));
+    assert.deepEqual(from, JSON.parse(JSON.stringify([summary, graph])), "without " + name);
+  }
+});
+
+test("a second acceptance in the old format is a conflict, and the new format is not taken for another event", t => {
+  const { root, project, open } = setup(t);
+  decide(project, "R1", "Accepted", "a1");
+  decide(project, "R2", "Accepted", "a2");
+  const data = { attempt: "R1", ...expected(project, bindingId) };
+  project.close();
+  const file = path.join(root, SEGMENT);
+  const written = fs.readFileSync(file, "utf8");
+  const failure = (change: Record<string, unknown>) => {
+    fs.writeFileSync(file, written);
+    appendRecord(root, change);
+    return codeOf(() => {
+      open.project = new Project(root);
+      open.project.close();
+    });
+  };
+  assert.match(failure({ type: "Accepted", schema: 2, data }), /Cannot replay .*Review conflict/);
+  const elsewhere = [
+    { type: "Accepted", data: { ...data, attempt: "R3" } },
+    { type: "Rejected", data: { ...data, attempt: "R3" } },
+    { type: "BindingDecisionWithdrawn", data },
+  ];
+  for (const change of elsewhere) assert.equal(failure({ ...change, schema: 3 }), "PROJECT_TOO_NEW", change.type);
+  assert.equal(failure({ type: "Accepted", schema: 3, data }), "ok");
 });
 
 test("a withdrawn rejection leaves the published result, and the candidate can be decided again", t => {
@@ -347,6 +451,87 @@ test("what depends on the binding becomes stale when its acceptance is withdrawn
     codeOf(() => decide(project, "R1", "Accepted", "a2")),
     "ok",
   );
+});
+
+test("the live citations of the withdrawn result become stale, and it can still be accepted again", t => {
+  const { root, project, open, reopen } = setup(t);
+  const cite = (nodeId: string, targetId: string, data = {}, kind = "manuscript_fragment", edge = "binds_manuscript") =>
+    project.commit({
+      requestId: nodeId,
+      type: "EpistemicNodeRecorded",
+      data: { nodeId, kind, label: nodeId, data, edges: [{ kind: edge, targetId }] },
+    });
+  decide(project, "R1", "Accepted", "a1");
+  cite("text:before", "artifact:R1:T");
+  const accepted = decide(project, "R2", "Accepted", "a2");
+  cite("text:live", "artifact:R2:T");
+  cite("export:live", "text:live", {}, "publication", "derivedFrom");
+  cite("text:historical", "artifact:R2:T", { historical: true });
+  cite("comparison:c", "artifact:R2:T", {}, "evidence", "derivedFrom");
+  cite("text:compares", "comparison:c");
+  cite("text:compared", "comparison:c", {}, "manuscript_fragment", "historicalReference");
+  const of = (p: Project) =>
+    Object.fromEntries(
+      p
+        .graphSnapshot()
+        .nodes.filter(n => /^(text|export|comparison|artifact:R2|attempt:R2)/.test(n.id))
+        .map(n => [n.id, n.freshness]),
+    );
+  const before = of(project);
+  assert.deepEqual([...new Set(Object.values(before))], ["current"]);
+
+  const { seq } = project.withdrawDecision(withdrawal(project, accepted, "w2"));
+  const stale = { "text:live": "stale", "export:live": "stale", "text:compares": "stale" };
+  assert.deepEqual(of(project), { ...before, ...stale });
+  assert.deepEqual(project.staleExplanation("text:live"), {
+    nodeId: "text:live",
+    reason: `Acceptance of R2 on binding ${bindingId} was withdrawn`,
+    rootCauseNodeId: "binding:" + bindingId,
+    rootCauseSeq: seq,
+    edgePath: [{ from: "text:live", to: "artifact:R2:T", kind: "binds_manuscript" }],
+    markedAtSeq: seq,
+  });
+
+  // An edited text still cites the withdrawn result. One that cites a result without a decision is as before.
+  cite("text:edited", "artifact:R2:T");
+  cite("text:compares-again", "comparison:c");
+  cite("text:pending", "artifact:R3:T");
+  const rejected = decide(project, "R4", "Rejected", "r4");
+  project.withdrawDecision(withdrawal(project, rejected, "w4"));
+  cite("text:never-accepted", "artifact:R4:T");
+  const edited = {
+    "text:edited": "stale",
+    "text:compares-again": "stale",
+    "text:pending": "current",
+    "text:never-accepted": "current",
+  };
+  assert.deepEqual(of(project), { ...before, ...stale, ...edited });
+  for (const id of ["text:edited", "text:compares-again"])
+    assert.equal(project.staleExplanation(id)?.rootCauseNodeId, "binding:" + bindingId, id);
+
+  // A checkpoint and an index of the build before are not taken over: it did not mark the citations.
+  const live = of(project);
+  project.close();
+  const adept = path.join(root, ".adept");
+  const checkpoint = path.join(adept, "snapshot-head.json");
+  const saved = JSON.parse(fs.readFileSync(checkpoint, "utf8"));
+  for (const [, node] of saved.state.nodes) if (node.freshness === "stale") node.freshness = "current";
+  fs.writeFileSync(checkpoint, JSON.stringify({ ...saved, schema: "v063b-withdrawn" }));
+  const db = new DatabaseSync(path.join(adept, "index.sqlite"));
+  db.exec("UPDATE graph_nodes SET freshness = 'current'");
+  db.close();
+  open.project = new Project(root);
+  assert.equal(open.project.lastOpenMode, "incremental");
+  assert.deepEqual(of(open.project), live);
+  open.project.close();
+  const rows = tables(root)["graph_nodes ORDER BY id"] as Array<{ id: string; freshness: string }>;
+  assert.equal(rows.find(r => r.id === "text:live")?.freshness, "stale");
+
+  assert.equal(
+    codeOf(() => decide(reopen(), "R2", "Accepted", "a3")),
+    "ok",
+  );
+  assert.equal(attemptOf(open.project, "R2").published, true);
 });
 
 /** A second binding with result `M1`, besides those of the default one. */
