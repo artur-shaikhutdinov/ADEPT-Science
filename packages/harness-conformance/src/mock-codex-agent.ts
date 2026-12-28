@@ -10,6 +10,8 @@ if (process.argv.includes("--version")) {
 
 let nextReqId = 2000;
 let activeTimer: NodeJS.Timeout | null = null;
+/** The turn of `[STUBBORN_SLOW]` runs: Codex does not even answer that it should stop. */
+let stubborn = false;
 let pendingApproval = new Map<number, (result: unknown) => void>();
 
 function send(msg: Record<string, unknown>) {
@@ -85,6 +87,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 
   if (msg.method === "turn/interrupt") {
+    if (stubborn) return;
     if (activeTimer) {
       clearInterval(activeTimer);
       activeTimer = null;
@@ -99,6 +102,8 @@ createInterface({ input: process.stdin }).on("line", line => {
     const prompt = String(field(msg.params, "input", 0, "text") || "");
     send({ id: msg.id, result: { turn: { id: turnId } } });
     send({ method: "turn/started", params: { turn: { id: turnId } } });
+    stubborn = prompt.includes("[STUBBORN_SLOW]");
+    if (stubborn) return;
 
     if (prompt.includes("[APPROVAL]")) {
       const reqId = ++nextReqId;

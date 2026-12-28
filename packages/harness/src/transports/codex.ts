@@ -492,18 +492,13 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     }
   }
 
+  /** Only asks for it, like the other transports: Codex may never answer, and the caller has a limit for the end of the turn. */
   async cancelTurn(_turnId: string): Promise<void> {
     this.cancelledTurn = true;
-    if (this.activeRemoteTurnId) {
-      try {
-        await this.request("turn/interrupt", {
-          threadId: this.threadId,
-          turnId: this.activeRemoteTurnId,
-        });
-      } catch {
-        // The turn may already be over; cancelTurn's caller only needs a best-effort interrupt.
-      }
-    }
+    if (!this.activeRemoteTurnId) return;
+    this.request("turn/interrupt", { threadId: this.threadId, turnId: this.activeRemoteTurnId }).catch(() => {
+      // The turn may already be over.
+    });
   }
 
   async close(): Promise<void> {
