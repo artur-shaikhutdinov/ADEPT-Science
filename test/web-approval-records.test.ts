@@ -153,7 +153,7 @@ test("an open fold shows each answer in full, as its own line does", () => {
 const rail = (payload: Props, locale: Locale) =>
   html(LeftRail, {
     ...{ locale, theme: "dark", width: 240, isOverlay: false, connected: true, approvalBusy: new Set() },
-    ...{ projects: [], threads: [], outbox: [], pendingPlans: [], undoArchived: null, lastSyncedAt: null },
+    ...{ projects: [], threads: [], outbox: [], undoArchived: null, lastSyncedAt: null },
     inbox: [{ id: "p1::approval:a1", kind: "approval", projectId: "p1", projectRoot: "/p1", summary: "Look", payload }],
   });
 

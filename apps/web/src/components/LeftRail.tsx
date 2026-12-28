@@ -22,7 +22,6 @@ import {
   type ClientApprovalDecision,
   type ClientOutboxEntry,
   type InboxItem,
-  type ProposedPlan,
   type ResearchThread,
   type SampleKind,
   type ThreadTriageBucket,
@@ -56,7 +55,6 @@ type Props = {
   undoArchived: { threadId: string; title: string; prevTriage: ThreadTriageBucket } | null;
   inbox: InboxItem[];
   outbox: ClientOutboxEntry[];
-  pendingPlans: ProposedPlan[];
   connected: boolean;
   lastSyncedAt: string | null;
   onRetryOutbox: (entry: ClientOutboxEntry) => void;
@@ -99,20 +97,7 @@ export function LeftRail(props: Props) {
     return t("inbox.waitHours", { h: Math.floor(diffMin / 60) });
   };
 
-  const inboxPlanIds = React.useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of props.inbox) {
-      if (item.kind === "plan" && typeof item.payload?.planId === "string") {
-        ids.add(item.payload.planId);
-      }
-    }
-    return ids;
-  }, [props.inbox]);
-  const dedupedPendingPlans = React.useMemo(
-    () => props.pendingPlans.filter(pl => !inboxPlanIds.has(pl.planId)),
-    [props.pendingPlans, inboxPlanIds],
-  );
-  const totalNeedsYouCount = props.inbox.length + props.outbox.length + dedupedPendingPlans.length;
+  const totalNeedsYouCount = props.inbox.length + props.outbox.length;
 
   const formatInboxSummary = (item: InboxItem): string => {
     if (item.summaryKey) {
@@ -336,14 +321,6 @@ export function LeftRail(props: Props) {
                 <RotateCcw size={11} />
                 <span>{retryText(t, entry)}</span>
               </button>
-            </div>
-          ))}
-          {dedupedPendingPlans.map(pl => (
-            <div key={`plan-${pl.planId}`} className="inbox-card" data-testid="inbox-item-plan">
-              <div className="row-between">
-                <span className="pill accent">{t("inbox.planPendingBadge")}</span>
-              </div>
-              <div style={{ fontSize: 12 }}>{pl.title}</div>
             </div>
           ))}
           {totalNeedsYouCount === 0 ? (

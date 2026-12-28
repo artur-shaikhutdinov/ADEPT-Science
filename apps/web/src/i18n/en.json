@@ -412,7 +412,6 @@
   "inbox.consequenceReviewBlocked": "Requires review or rejection for {candidate} on {bindingId}.",
   "inbox.offlineLastSync": "Offline · last sync: {time} (queue may be incomplete)",
   "inbox.outboxPendingBadge": "Unconfirmed (offline)",
-  "inbox.planPendingBadge": "Plan awaiting approval",
   "center.newEvents": "↓ {count} new events",
   "center.historicalNote": "Snapshot at run time — live statuses are shown on attempt badges below.",
   "center.modelVerified": "Model confirmed by protocol",

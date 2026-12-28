@@ -412,7 +412,6 @@
   "inbox.consequenceReviewBlocked": "Требуется проверка или отклонение {candidate} ({bindingId}).",
   "inbox.offlineLastSync": "Нет связи · последняя синхронизация: {time} (данные могут быть неполными)",
   "inbox.outboxPendingBadge": "Не подтверждено (офлайн)",
-  "inbox.planPendingBadge": "План ждёт одобрения",
   "center.newEvents": "↓ {count} новых событий",
   "center.historicalNote": "Снимок на момент события — актуальные статусы отображаются на тегах попыток ниже.",
   "center.modelVerified": "Модель подтверждена протоколом",

@@ -46,7 +46,6 @@ export function Rail({ commands, preferences, connected, inbox, width, leftIsOve
       undoArchived={undoArchived}
       inbox={inbox}
       outbox={outbox}
-      pendingPlans={(slice?.plans ?? []).filter(pl => pl.status === "pending")}
       connected={connected}
       lastSyncedAt={syncedAt}
       onRetryOutbox={decisions.retry}
