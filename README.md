@@ -208,7 +208,7 @@ python -m pip install -r science/requirements.txt
 
 ### Build, Typecheck & Test
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks a pull request must pass and the project rules.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks a pull request must pass and the project rules. Markdown-only PRs take a fast CI path that runs Prettier formatting and (when `README.md` changes) the story-coverage traceability check while keeping all three `verify (<os>)` checks active.
 
 ```sh
 pnpm format:check       # Prettier formatting check (pnpm format rewrites)
