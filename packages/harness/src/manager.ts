@@ -1175,9 +1175,15 @@ export class HarnessManager {
     live.activeTurn = turn;
     if (queued) this.showQueuedMessage(live, turn, input.prompt);
 
+    const approvedRevision = activeApprovedPlan?.revision ?? 1;
+    /** Not any more once the user has rejected or revised the plan during its turn. */
+    const planStillHolds = () => {
+      const plan = activeApprovedPlan && this.project.plans.get(activeApprovedPlan.planId);
+      return plan?.status === "executing" && (plan.revision ?? 1) === approvedRevision;
+    };
     const requestApproval = async (req: ApprovalPromptRequest): Promise<AgentDecision> => {
       const heldByPlanGate = () =>
-        Boolean(this.getPolicy?.().requirePlanGateForMutating) && !activeApprovedPlan && !isKnownNonMutating(req);
+        Boolean(this.getPolicy?.().requirePlanGateForMutating) && !planStillHolds() && !isKnownNonMutating(req);
       const blockedByPlanGate = heldByPlanGate();
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       const asked = {
@@ -1427,10 +1433,10 @@ export class HarnessManager {
             // A failing completion hook must not change the turn's result.
           }
         }
-        if (activeApprovedPlan) {
+        if (activeApprovedPlan && planStillHolds()) {
           try {
             this.project.commit({
-              requestId: `plan/${activeApprovedPlan.planId}/rev-${activeApprovedPlan.revision ?? 1}/finish-${turnId}`,
+              requestId: `plan/${activeApprovedPlan.planId}/rev-${approvedRevision}/finish-${turnId}`,
               type: "PlanDecided",
               data: {
                 planId: activeApprovedPlan.planId,
@@ -1498,10 +1504,10 @@ export class HarnessManager {
         const error = scrubString(err instanceof Error ? err.message : String(err), live.secretValues);
         // Often nobody waits for this turn, and then nobody else gets the error.
         logFailure("TURN_NOT_RECORDED", `Turn ${turnId} of session ${live.sessionId} has no result`, error);
-        if (activeApprovedPlan) {
+        if (activeApprovedPlan && planStillHolds()) {
           try {
             this.project.commit({
-              requestId: `plan/${activeApprovedPlan.planId}/rev-${activeApprovedPlan.revision ?? 1}/abort-${turnId}`,
+              requestId: `plan/${activeApprovedPlan.planId}/rev-${approvedRevision}/abort-${turnId}`,
               type: "PlanDecided",
               data: {
                 planId: activeApprovedPlan.planId,
