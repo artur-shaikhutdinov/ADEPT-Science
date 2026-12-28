@@ -31,5 +31,4 @@ contextBridge.exposeInMainWorld("adeptDesktop", {
   deleteSecret: (envRef: string) => ipcRenderer.invoke("desktop:secret-delete", envRef),
   updateSecurityPolicy: (patch: unknown, expectedRevision?: number) =>
     ipcRenderer.invoke("desktop:update-security-policy", patch, expectedRevision),
-  finishTrial: (report: unknown) => ipcRenderer.invoke("desktop:trial-end", report),
 });

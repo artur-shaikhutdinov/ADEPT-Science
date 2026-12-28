@@ -79,7 +79,6 @@ const webRoot = fileURLToPath(new URL("./web/", import.meta.url));
 // The one document allowed to call the privileged IPC handlers.
 const pageUrl = APP_ENTRY_URL;
 const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
-const probe = process.env.ADEPT_PROBE_FILE;
 
 let resolvedHostDir: string | null = process.env.ADEPT_HOST_DIR ? path.resolve(process.env.ADEPT_HOST_DIR) : null;
 
@@ -106,10 +105,6 @@ async function withLocalHostIpc<T>(fn: (client: HostClient) => Promise<T>): Prom
   } finally {
     client.close();
   }
-}
-
-function stage(name: string) {
-  if (probe) fs.appendFileSync(probe + ".stage", name + "\n");
 }
 
 let win: BrowserWindow | null = null;
@@ -470,37 +465,21 @@ ipcMain.handle("desktop:update-security-policy", async (event, patch: unknown, e
   );
 });
 
-ipcMain.handle("desktop:trial-end", async (event, data) => {
-  if (!probe) throw Error("No active trial");
-  assertTrustedSender(event, "trial-end");
-  stage("Trial completed");
-  const metrics = app.getAppMetrics().map(({ type, memory }) => ({ type, kib: memory.workingSetSize }));
-  fs.writeFileSync(probe, JSON.stringify({ ...(data as object), metrics }));
-  for (let i = 0; i < 300 && !fs.existsSync(probe + ".ack"); i++) {
-    await new Promise(r => setTimeout(r, 20));
-  }
-  stage("Observer acknowledged");
-  setImmediate(() => win?.close());
-});
-
 // Closing the window exits only the thin UI shell; apps/server stays alive in background.
 app.on("window-all-closed", () => app.quit());
 
 app
   .whenReady()
   .then(async () => {
-    stage("Electron ready");
     nativeTheme.themeSource = "dark";
     if (process.platform !== "darwin") {
       Menu.setApplicationMenu(null);
     }
     bootstrapPromise = resolveHostBootstrap();
     const boot = await bootstrapPromise.catch(error => {
-      // Who started the app with a click sees neither the console nor the exit code. A probe has no user to close the box.
-      if (!probe) {
-        const { title, content } = hostFailureText(error, resolveHostDir());
-        dialog.showErrorBox(title, content);
-      }
+      // Who started the app with a click sees neither the console nor the exit code.
+      const { title, content } = hostFailureText(error, resolveHostDir());
+      dialog.showErrorBox(title, content);
       throw error;
     });
     const wsPort = wsPortOf(boot.wsUrl);
@@ -508,9 +487,6 @@ app
     const migration = await migrateLegacyStorage(webRoot, app.getPath("userData"));
     if (migration.error) {
       console.error("Storage migration from file:// failed, retrying next start:", migration.error);
-      stage("Storage migration failed");
-    } else if (migration.result) {
-      stage("Storage migrated " + JSON.stringify(migration.result));
     }
 
     win = new BrowserWindow({
@@ -537,20 +513,11 @@ app
     win.webContents.on("will-navigate", event => event.preventDefault());
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.once("closed", () => {
-      if (probe) fs.writeFileSync(probe + ".closed", "");
       win = null;
     });
-    win.webContents.on("render-process-gone", (_event, details) => stage("Renderer exited " + details.reason));
-    win.webContents.on("preload-error", (_event, _file, error) => stage("Preload error " + error.message));
     await win.loadURL(APP_ENTRY_URL);
-    stage("Web workbench loaded");
-    if (probe) {
-      win.show();
-      win.focus();
-    }
   })
   .catch(error => {
-    if (probe) fs.writeFileSync(probe, JSON.stringify({ error: String(error) }));
     console.error(error);
     app.exit(1);
   });

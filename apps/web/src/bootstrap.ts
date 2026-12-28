@@ -59,7 +59,6 @@ declare global {
       setSecret?: (envRef: string, value: string) => Promise<KeychainSetResult>;
       deleteSecret?: (envRef: string) => Promise<KeychainDeleteResult>;
       updateSecurityPolicy?: (patch: HostConfigPatch, expectedRevision?: number) => Promise<HostConfig>;
-      finishTrial?: (report: unknown) => Promise<void>;
     };
     frameComplete?: boolean;
   }
