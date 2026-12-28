@@ -104,7 +104,7 @@ export function Inspector({ commands, client, locale, connected, importSignal, q
       onDismissConflict={() => activeProjectId && changeProject(activeProjectId, { reviewConflict: null })}
       onRefreshState={() => {
         const projectId = openProjectId();
-        if (projectId) void commands.refreshResults(projectId);
+        if (projectId) void commands.updateResults(projectId);
       }}
       summary={summary}
       graph={graph}

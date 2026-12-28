@@ -21,9 +21,12 @@ export function createNeedsYouCommands(to: {
   client: () => Pick<WsTransportClient, "request"> | null;
   t: Translate;
   navigation: Pick<NavigationCommands, "loadEvidence">;
-  /** `selectProject` also finishes a sample that became ready in the background. */
-  openProject: (projectId: string) => Promise<void>;
-  selectProject: (projectId: string) => Promise<void>;
+  /**
+   * `selectProject` also finishes a sample that became ready in the background. Both resolve with false if the project
+   * could not be opened. The user knows that already.
+   */
+  openProject: (projectId: string) => Promise<boolean>;
+  selectProject: (projectId: string) => Promise<boolean>;
   refreshInbox: () => Promise<void>;
   refreshApprovals: (projectId: string) => Promise<void>;
   layout: () => ReturnType<typeof layoutOf>;
@@ -68,7 +71,7 @@ export function createNeedsYouCommands(to: {
       if (openProjectId() !== projectId || (threadId && !showChat(projectId, threadId))) {
         const list = await loadProjectList(client);
         if (!list.projects.some(p => p.projectId === projectId)) return;
-        await to.selectProject(projectId);
+        if (!(await to.selectProject(projectId))) return;
         // The user chose another project while this one was loading.
         if (openProjectId() !== projectId) return;
       }
@@ -114,7 +117,7 @@ export function createNeedsYouCommands(to: {
     inspect: async (item: InboxItem) => {
       const targetTab = item.targetTab ?? (item.kind === "objection" ? "graph" : "evidence");
       if (item.projectId !== openProjectId()) {
-        await to.openProject(item.projectId);
+        if (!(await to.openProject(item.projectId))) return;
         // The user chose another project while this one was loading.
         if (item.projectId !== openProjectId()) return;
       }

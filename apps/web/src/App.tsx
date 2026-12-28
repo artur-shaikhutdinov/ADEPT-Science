@@ -12,7 +12,8 @@ import { loadProjectList, useProjectList } from "./store/projectList.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { Banners } from "./components/Banners.tsx";
-import { logError } from "./lib/logError.ts";
+import { errorText } from "./lib/errorText.ts";
+import { isConnectionLost, logError } from "./lib/logError.ts";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
@@ -216,7 +217,7 @@ function AppInner() {
           settings: agents.applyConfig,
           projectChanged: (pid, sequence) => {
             changeProject(pid, { sequence });
-            void commands.refreshResults(pid);
+            void commands.updateResults(pid);
             void decisions.refreshOutbox(pid);
             void refreshApprovals(pid);
           },
@@ -279,7 +280,9 @@ function AppInner() {
         };
 
         client.onReconnect(() => {
-          void syncAfterConnect();
+          syncAfterConnect().catch(err => {
+            if (!isConnectionLost(err)) setAlert(errorText(err), null);
+          });
         });
 
         await client.connect();

@@ -13,7 +13,8 @@ import { createDecisionCommands } from "./decisionCommands.ts";
 import { createDispatcher, quiet } from "./dispatcher.ts";
 import { HostStateOrder } from "./hostState.ts";
 import type { layoutOf } from "./layout.ts";
-import { logError } from "./logError.ts";
+import { errorText } from "./errorText.ts";
+import { isConnectionLost, logError } from "./logError.ts";
 import { createNavigationCommands, type NavigationPage } from "./navigationCommands.ts";
 import { createNeedsYouCommands } from "./needsYouCommands.ts";
 import { createProjectCommands } from "./projectOpening.ts";
@@ -49,6 +50,12 @@ export function createWindowCommands(to: {
     const connected = client();
     if (connected) await readResults(connected, projectId, () => loadProjectList(connected));
   };
+  /** The same where no command waits for it. A user who still sees the old results learns that. */
+  const updateResults = (projectId: string) =>
+    refreshResults(projectId).catch(err => {
+      if (openProjectId() !== projectId || isConnectionLost(err)) return logError("The results were not read", err);
+      setAlert(t("center.resultsNotRead", { message: errorText(err) }), projectId);
+    });
   const refreshWorkspace = () => dispatch(({ client, projectId }) => readWorkspace(client, projectId), quiet);
   const refreshInbox = async () => {
     const connected = client();
@@ -103,6 +110,7 @@ export function createWindowCommands(to: {
     registry,
     showTurns,
     refreshResults,
+    updateResults,
     refreshWorkspace,
     refreshInbox,
     refreshApprovals,
