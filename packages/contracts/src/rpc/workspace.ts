@@ -3,7 +3,6 @@ import type { WorktreeCheckpoint } from "../worktrees.ts";
 import { applySelectionSchema, type ApplyReceipt } from "../worktrees.ts";
 import type { WorktreeDiff } from "../worktrees.ts";
 import { worktreeSelection, createWorktreeSchema, type WorktreeInfo, type WorktreePreview } from "../worktrees.ts";
-import { unitSkillInputSchema, type UnitSkillReceipt } from "../skills.ts";
 import { skillPinChangeSchema, type RecordedSkillPin } from "../skills.ts";
 import type {
   SkillCatalog,
@@ -51,15 +50,6 @@ export const workspaceMethods = {
   "worktree.list": returns<WorktreeInfo[]>()({
     params: z.strictObject({ projectId }),
     errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "skill.runUnits": returns<UnitSkillReceipt>()({
-    params: z.strictObject({
-      projectId,
-      requestId: requiredText("requestId").pipe(z.string().max(160)),
-      pinEventId: z.uuid(),
-      input: unitSkillInputSchema,
-    }),
-    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
   }),
   "skill.pins": returns<RecordedSkillPin[]>()({
     params: z.strictObject({ projectId }),
