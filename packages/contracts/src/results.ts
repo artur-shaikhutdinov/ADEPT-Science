@@ -130,7 +130,7 @@ export function normalizeResultManifest(
   };
 }
 
-export function provenance(trace: CellExecution[], id: string) {
+export function provenance(trace: CellExecution[], id: string, currentRevisions?: ReadonlyMap<string, string>) {
   const unknown: { status: "unknown"; execution?: never; predecessors?: never } = { status: "unknown" };
   const positions = new Map<string, number>();
   for (const [index, step] of trace.entries()) {
@@ -142,6 +142,7 @@ export function provenance(trace: CellExecution[], id: string) {
   const result = trace[end];
   const dependencies = new Set([end]);
   const predecessors: CellExecution[] = [];
+  const outdated: CellExecution[] = [];
   let conservative = false;
   for (let at = end; at >= 0; at--) {
     if (!dependencies.has(at)) continue;
@@ -156,6 +157,7 @@ export function provenance(trace: CellExecution[], id: string) {
     )
       return unknown;
     if (step.dependencyKind === "conservative") conservative = true;
+    if (currentRevisions && currentRevisions.get(step.cell) !== step.revision) outdated.push(step);
     let last = -1;
     for (const parent of step.predecessors) {
       const index = positions.get(parent);
@@ -165,7 +167,21 @@ export function provenance(trace: CellExecution[], id: string) {
       dependencies.add(index);
     }
   }
-  return { status: conservative ? ("conservative" as const) : ("observed" as const), execution: result, predecessors };
+  return {
+    status: conservative ? ("conservative" as const) : ("observed" as const),
+    execution: result,
+    predecessors,
+    ...(currentRevisions
+      ? {
+          outdated: outdated.reverse().map(({ cell, executionId, revision }) => ({
+            cell,
+            executionId,
+            revision,
+            currentRevision: currentRevisions.get(cell) ?? null,
+          })),
+        }
+      : {}),
+  };
 }
 
 const idText = z.string().trim().min(1).max(256);
