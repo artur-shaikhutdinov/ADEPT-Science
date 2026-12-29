@@ -1,5 +1,6 @@
 // The files, git state and terminals of an open project: `workspace.*`, `terminal.*`.
 import { randomUUID } from "node:crypto";
+import { confirmGit, previewGit } from "../worktree-git.ts";
 import { checkpoints } from "../worktrees.ts";
 import {
   removeWorktree,
@@ -29,6 +30,14 @@ export function workspaceHandlers(host: WorkspaceHost) {
   });
   return {
     mapped: {
+      "worktree.git.preview": ({ projectId, worktreeId }) =>
+        previewGit({ ...host.requireProject(projectId), hostDir: host.hostDir }, worktreeId),
+      "worktree.git.confirm": ({ projectId, requestId, ...decision }) => {
+        const rt = host.requireProject(projectId);
+        if (rt.harness.usesWorktree(decision.worktreeId))
+          throw new ServiceError("CONFIG_CONFLICT", "Close the experiment sessions first");
+        return confirmGit({ ...rt, hostDir: host.hostDir }, decision, requestId);
+      },
       "worktree.checkpoints": ({ projectId }) => checkpoints(host.requireProject(projectId).project),
       "worktree.apply": ({ projectId, requestId, ...selection }) =>
         applyWorktree({ ...host.requireProject(projectId), hostDir: host.hostDir }, selection, requestId),

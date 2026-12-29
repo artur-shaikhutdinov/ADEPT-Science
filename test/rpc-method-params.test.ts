@@ -1349,6 +1349,8 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["missing pin", { projectId }, /string|uuid/i],
   ],
   "skill.pins": onlyProjectRows,
+  "worktree.git.preview": ({ projectId }) => [["bad id", { projectId, worktreeId: "no" }, /uuid/i]],
+  "worktree.git.confirm": ({ projectId }) => [["bad id", { projectId, worktreeId: "no" }, /uuid/i]],
   "worktree.preview": onlyProjectRows,
   "worktree.checkpoints": onlyProjectRows,
   "worktree.apply": ({ projectId }) => [

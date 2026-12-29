@@ -677,6 +677,23 @@ async function runCommand(cmd: string, args: string[]) {
       }
       case "worktree": {
         const [action, root, ...options] = args;
+        if (action === "git-preview" && root && options.length === 1) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("worktree.git.preview", { projectId, worktreeId: options[0] });
+        }
+        if (action === "git-confirm" && root && options.length === 3) {
+          const { projectId } = await openProject(client, root);
+          const [worktreeId, step, reviewDigest] = options;
+          if (step !== "author" && step !== "experiment" && step !== "merge")
+            throw new ServiceError("INVALID_REQUEST", "Unknown Git decision");
+          return await client.request("worktree.git.confirm", {
+            projectId,
+            worktreeId,
+            step,
+            reviewDigest,
+            requestId: randomUUID(),
+          });
+        }
         if (action === "checkpoints" && root && !options.length) {
           const { projectId } = await openProject(client, root);
           return await client.request("worktree.checkpoints", { projectId });

@@ -1,4 +1,12 @@
 {
+  "branches.undoGit": "Отменить прерванный перенос",
+  "branches.finishGit": "Завершить прерванный перенос",
+  "branches.reviewGit": "Просмотреть изменения Git",
+  "branches.nextGit": "Рассмотреть следующий шаг",
+  "branches.cancelGit": "Отмена",
+  "branches.authorGit": "Создать коммит правок автора",
+  "branches.experimentGit": "Создать коммит эксперимента",
+  "branches.mergeGit": "Подтвердить слияние fast-forward",
   "branches.hunks": "Изменения строк",
   "branches.overwrite": "Конфликт. При выборе всего файла ваши правки будут заменены. Выберите отдельные изменения, чтобы сохранить остальные строки.",
   "branches.active": "Эксперимент",

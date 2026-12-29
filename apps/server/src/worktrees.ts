@@ -31,18 +31,18 @@ import {
 import { createAsyncGitRunner, type AsyncGitRunner } from "../../../packages/execution/src/git.ts";
 import { hash, publish } from "./data.ts";
 
-function conflict(message: string): never {
+export function conflict(message: string): never {
   throw new ServiceError("CONFIG_CONFLICT", message);
 }
 
-async function git(run: AsyncGitRunner, args: string[]) {
+export async function git(run: AsyncGitRunner, args: string[]) {
   const result = await run(args, { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
   if (result.error || result.status !== 0) conflict("Git operation failed: " + args[0]);
   return result.stdout;
 }
 
 // Reject a link at any depth, including a link to another directory within the project.
-async function regular(root: string, name: string) {
+export async function regular(root: string, name: string) {
   let current = root;
   const parts = worktreeFileName.parse(name).split("/");
   for (const [i, part] of parts.entries()) {
@@ -133,7 +133,7 @@ export function worktrees(project: Project) {
   return result;
 }
 
-const creating = new WeakSet<Project>();
+export const creating = new WeakSet<Project>();
 export function checkpoints(project: Project) {
   const rows = new Map<string, WorktreeCheckpoint>();
   for (const event of project.events) {
@@ -175,7 +175,7 @@ export async function inWorktree<T>(
     set.delete(id);
   }
 }
-async function managedDirectory(ctx: WorktreeContext, id: string) {
+export async function managedDirectory(ctx: WorktreeContext, id: string) {
   if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
   ctx.project.assertHealthy();
   const info = worktrees(ctx.project).get(id);
@@ -191,7 +191,7 @@ async function managedDirectory(ctx: WorktreeContext, id: string) {
   return { primary, branch, info };
 }
 
-async function fingerprint(root: string, name: string) {
+export async function fingerprint(root: string, name: string) {
   const file = await regular(root, name);
   return { digest: file ? await hash(file.path) : null, executable: file?.executable ?? false };
 }
@@ -277,7 +277,12 @@ export async function diffWorktree(ctx: WorktreeContext, id: string): Promise<Wo
   return { ...report, reviewDigest: digest(canonical(report)) };
 }
 // Stage verified bytes beside the destination. A new path must still be absent at publication.
-async function replaceFile(project: Project, root: string, file: ApplyCheckpoint["files"][number], undo: boolean) {
+export async function replaceFile(
+  project: Project,
+  root: string,
+  file: ApplyCheckpoint["files"][number],
+  undo: boolean,
+) {
   const expected = undo
     ? { digest: file.experiment, executable: file.experimentExecutable }
     : { digest: file.primary, executable: file.primaryExecutable };

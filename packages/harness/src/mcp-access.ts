@@ -26,7 +26,8 @@ export async function scienceAccess(transport: object, scope: McpScope, allowed:
     process.platform === "win32"
       ? "\\\\.\\pipe\\" + name
       : path.join(os.tmpdir().length > 60 ? "/tmp" : os.tmpdir(), name);
-  const token = randomBytes(32).toString("hex");
+  // A fixed prefix avoids buffering arbitrary hexadecimal stream suffixes as possible key fragments.
+  const token = "ADEPT_MCP_v1_" + randomBytes(32).toString("hex");
   const identity = JSON.stringify(scope);
   const sockets = new Set<net.Socket>();
   let owner: net.Socket | undefined;

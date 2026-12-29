@@ -20,7 +20,16 @@ import { returns, optional, text, requiredText, numeric, projectId, unsubscribe 
 /** Any text: an unknown terminal has an answer of its own, also an empty one. */
 const terminalId = z.string({ error: "terminalId is required" });
 
+import { gitApproval, type GitPlan, type GitStepReceipt } from "../worktrees.ts";
 export const workspaceMethods = {
+  "worktree.git.preview": returns<GitPlan>()({
+    params: z.strictObject({ projectId, worktreeId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT"],
+  }),
+  "worktree.git.confirm": returns<GitStepReceipt>()({
+    params: gitApproval.extend({ projectId, requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
   "worktree.checkpoints": returns<WorktreeCheckpoint[]>()({
     params: z.strictObject({ projectId }),
     errors: ["PROJECT_NOT_OPEN"],

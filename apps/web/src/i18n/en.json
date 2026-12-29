@@ -1,4 +1,12 @@
 {
+  "branches.undoGit": "Roll back interrupted transfer",
+  "branches.finishGit": "Complete interrupted transfer",
+  "branches.reviewGit": "Review Git changes",
+  "branches.nextGit": "Review next step",
+  "branches.cancelGit": "Cancel",
+  "branches.authorGit": "Commit selected author edits",
+  "branches.experimentGit": "Commit experiment",
+  "branches.mergeGit": "Confirm fast-forward merge",
   "branches.hunks": "Line changes",
   "branches.overwrite": "Conflict. Selecting the whole file replaces your changes. Select individual changes to keep the remaining lines.",
   "branches.active": "Experiment",

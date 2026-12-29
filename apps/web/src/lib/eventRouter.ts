@@ -49,6 +49,8 @@ const LEAVES_APPROVALS: ReadonlySet<string> = new Set([
   "Accepted",
   "Rejected",
   "BindingDecisionWithdrawn",
+  "WorktreeGitIntent",
+  "WorktreeGitCompleted",
   "WorktreeApplyRequested",
   "WorktreeApplyDecided",
   "WorktreeRemoved",

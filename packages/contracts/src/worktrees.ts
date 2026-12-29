@@ -113,3 +113,29 @@ export type WorktreeRemoval = z.infer<typeof worktreeRemovalSchema>;
 export type WorktreeRemovalReceipt = WorktreeRemoval & {
   eventId: string;
 };
+
+export const gitStep = z.enum(["author", "experiment", "merge"]);
+export const gitApproval = z.strictObject({ worktreeId: z.uuid(), step: gitStep, reviewDigest: sha256Schema });
+export type GitApproval = z.infer<typeof gitApproval>;
+export const gitIntent = gitApproval.extend({
+  base: worktreePreviewSchema.shape.head,
+  parent: worktreePreviewSchema.shape.head,
+  target: worktreePreviewSchema.shape.head,
+  ref: z.string().regex(/^refs\/heads\//),
+  objects: z.array(sha256Schema),
+  diff: sha256Schema,
+  files: z.array(checkpointEntrySchema),
+  primaryIndex: sha256Schema,
+});
+export type GitPlan = GitApproval & {
+  recovery?: "complete" | "rollback";
+  base: string;
+  parent: string;
+  ref: string;
+  patch: string;
+  paths: string[];
+  message: string;
+  author: string;
+  target: string;
+};
+export type GitStepReceipt = GitApproval & { commit: string; ref: string };

@@ -1,5 +1,5 @@
 import { scopeConflicts, scopeRecord } from "../../contracts/src/graph.ts";
-import { worktreeRemovalSchema } from "../../contracts/src/worktrees.ts";
+import { gitIntent, worktreeRemovalSchema } from "../../contracts/src/worktrees.ts";
 import { leanCheckSchema } from "../../contracts/src/lean.ts";
 import {
   adversarialReviewSchema,
@@ -63,6 +63,25 @@ export function eventSchemaOf(state: ProjectState, { type, data }: Pick<Command,
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   switch (e.type) {
+    case "WorktreeGitIntent": {
+      const intent = gitIntent.safeParse(d);
+      if (
+        !intent.success ||
+        !state.events.some(
+          e => e.type === "WorktreeSettled" && e.data.worktreeId === d.worktreeId && e.data.status === "created",
+        )
+      )
+        throw new ServiceError("INVALID_REQUEST", "Invalid Git operation");
+      break;
+    }
+    case "WorktreeGitCompleted": {
+      if (
+        !state.events.some(e => e.type === "WorktreeGitIntent" && e.eventId === d.intentId) ||
+        state.events.some(e => e.type === "WorktreeGitCompleted" && e.data.intentId === d.intentId)
+      )
+        throw new ServiceError("INVALID_REQUEST", "Unknown Git operation");
+      break;
+    }
     case "WorktreeApplyRequested": {
       const parsed = applyCheckpointSchema.safeParse(d);
       if (

@@ -2,6 +2,8 @@ import { useExperiment } from "../store/experiment.ts";
 import { useOpenProject } from "../hooks/useOpenProject.ts";
 import React from "react";
 import type {
+  GitPlan,
+  GitStepReceipt,
   WorktreeInfo,
   WorktreeDiff,
   WorktreePreview,
@@ -22,6 +24,27 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
   const [preview, setPreview] = React.useState<WorktreePreview>();
   const [selected, setSelected] = React.useState<string[]>([]);
   const [partial, setPartial] = React.useState(new Map<string, number[]>());
+  const [plan, setPlan] = React.useState<GitPlan>();
+  const [committed, setCommitted] = React.useState<GitStepReceipt>();
+  async function previewGit(worktreeId: string) {
+    setPlan(undefined);
+    setCommitted(undefined);
+    const next = await request(({ send }) => send("worktree.git.preview", { worktreeId }));
+    setPlan(next);
+  }
+  async function confirmGit() {
+    if (!plan) return;
+    const { worktreeId, step, reviewDigest } = plan;
+    setPlan(undefined);
+    const saved = await request(({ send }) =>
+      send("worktree.git.confirm", { requestId: crypto.randomUUID(), worktreeId, step, reviewDigest }),
+    );
+    if (saved) {
+      setCommitted(saved);
+      setDiff(undefined);
+      refresh();
+    }
+  }
   const [diff, setDiff] = React.useState<WorktreeDiff>();
   const [receipt, setReceipt] = React.useState<ApplyReceipt | WorktreeCheckpoint>();
   const [history, setHistory] = React.useState<WorktreeCheckpoint[]>([]);
@@ -178,6 +201,11 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
                   {t("branches.closeSessions")}
                 </button>
               )}
+              {tree.status === "created" && (
+                <button onClick={() => void previewGit(tree.worktreeId)}>
+                  {t("branches.reviewGit")} · {tree.worktreeId.slice(0, 8)}
+                </button>
+              )}
               <button disabled={tree.status !== "created"} onClick={() => void compare(tree.worktreeId)}>
                 {tree.status === "created" ? t("branches.compare") : tree.status} · {tree.worktreeId.slice(0, 8)}
               </button>
@@ -200,6 +228,42 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
                 ))}
             </div>
           ))}
+        {committed && (
+          <output>
+            {committed.ref} · {committed.commit}
+            {committed.step !== "merge" && (
+              <button onClick={() => void previewGit(committed.worktreeId)}>{t("branches.nextGit")}</button>
+            )}
+          </output>
+        )}
+        {plan && (
+          <section className="attempt-card">
+            <strong>{plan.message}</strong>
+            <p>
+              {plan.ref} · {plan.author}
+            </p>
+            <code>
+              {plan.parent} → {plan.target}
+            </code>
+            <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "38vh", overflow: "auto" }}>
+              {plan.patch}
+            </pre>
+            <button onClick={() => setPlan(undefined)}>{t("branches.cancelGit")}</button>
+            <button className="primary" onClick={() => void confirmGit()}>
+              {t(
+                plan.recovery === "rollback"
+                  ? "branches.undoGit"
+                  : plan.recovery === "complete"
+                    ? "branches.finishGit"
+                    : plan.step === "author"
+                      ? "branches.authorGit"
+                      : plan.step === "experiment"
+                        ? "branches.experimentGit"
+                        : "branches.mergeGit",
+              )}
+            </button>
+          </section>
+        )}
         {diff && (
           <>
             <strong>

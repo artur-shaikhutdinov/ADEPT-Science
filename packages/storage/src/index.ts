@@ -286,6 +286,8 @@ function collectEventHashes(e: EventRecord): string[] {
     for (const file of d.files as Array<{ digest: string }>) hashes.push(file.digest);
   } else if (e.type === "LeanFileChecked") {
     hashes.push(String(d.sourceDigest), String(d.reportDigest));
+  } else if (e.type === "WorktreeGitIntent") {
+    hashes.push(...(d.objects as string[]));
   } else if (e.type === "WorktreeApplyRequested") {
     for (const file of d.files as Array<{ primary: string | null; experiment: string | null }>) {
       if (file.primary) hashes.push(file.primary);
