@@ -24,7 +24,23 @@ export const worktreePreviewSchema = z.strictObject({
 });
 export type WorktreePreview = z.infer<typeof worktreePreviewSchema> & { reviewDigest: string };
 export const experimentSnapshotSchema = worktreePreviewSchema.pick({ head: true, changes: true });
+export type LineChange = { start: number; before: string; after: string };
 export const applySelectionSchema = z.strictObject({
+  choices: z
+    .array(
+      z.strictObject({
+        path: worktreeFileName,
+        resolveConflict: z.literal(true).optional(),
+        hunks: z
+          .array(z.number().int().min(0).max(511))
+          .min(1)
+          .max(512)
+          .refine(xs => new Set(xs).size === xs.length)
+          .optional(),
+      }),
+    )
+    .max(512)
+    .optional(),
   worktreeId: z.uuid(),
   reviewDigest: sha256Schema,
   paths: z
@@ -68,6 +84,7 @@ export type WorktreeDiff = {
     experiment: string | null;
     primaryExecutable: boolean;
     experimentExecutable: boolean;
+    hunks?: LineChange[];
     state: "ready" | "conflict" | "applied";
   }>;
   reviewDigest: string;

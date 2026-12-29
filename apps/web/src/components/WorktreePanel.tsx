@@ -21,6 +21,7 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
   const [trees, setTrees] = React.useState<WorktreeInfo[]>([]);
   const [preview, setPreview] = React.useState<WorktreePreview>();
   const [selected, setSelected] = React.useState<string[]>([]);
+  const [partial, setPartial] = React.useState(new Map<string, number[]>());
   const [diff, setDiff] = React.useState<WorktreeDiff>();
   const [receipt, setReceipt] = React.useState<ApplyReceipt | WorktreeCheckpoint>();
   const [history, setHistory] = React.useState<WorktreeCheckpoint[]>([]);
@@ -77,6 +78,7 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
     const result = await request(({ send }) => send("worktree.diff", { worktreeId }));
     setSelected([]);
     setPreview(undefined);
+    setPartial(new Map());
     setDiff(result);
   }
   async function apply() {
@@ -87,6 +89,11 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
         worktreeId: diff.worktreeId,
         reviewDigest: diff.reviewDigest,
         paths: selected,
+        choices: selected.map(path => ({
+          path,
+          ...(diff.files.find(f => f.path === path)?.state === "conflict" ? { resolveConflict: true as const } : {}),
+          ...(partial.has(path) ? { hunks: partial.get(path) } : {}),
+        })),
       }),
     );
     setHistory([]);
@@ -110,6 +117,9 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
     refresh();
   }
   function toggle(name: string) {
+    const next = new Map(partial);
+    next.delete(name);
+    setPartial(next);
     setConfirm(undefined);
     setSelected(old => (old.includes(name) ? old.filter(f => f !== name) : [...old, name]));
   }
@@ -201,8 +211,11 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
                 <label>
                   <input
                     type="checkbox"
-                    disabled={f.state !== "ready"}
-                    checked={selected.includes(f.path)}
+                    disabled={f.state === "applied"}
+                    ref={input => {
+                      if (input) input.indeterminate = partial.has(f.path);
+                    }}
+                    checked={selected.includes(f.path) && !partial.has(f.path)}
                     onChange={() => toggle(f.path)}
                   />{" "}
                   {f.path} ·{" "}
@@ -214,6 +227,46 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
                         : "branches.ready",
                   )}
                 </label>
+                {f.state === "conflict" && <p role="note">{t("branches.overwrite")}</p>}
+                {f.hunks && (
+                  <details>
+                    <summary>
+                      {t("branches.hunks")} · {f.hunks.length}
+                    </summary>
+                    {f.hunks.map((h, index) => {
+                      const all = f.hunks!.map((_, i) => i);
+                      const picked = partial.get(f.path) ?? (selected.includes(f.path) ? all : []);
+                      return (
+                        <div key={index}>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={picked.includes(index)}
+                              onChange={e => {
+                                const updated = e.target.checked ? [...picked, index] : picked.filter(i => i !== index);
+                                const next = new Map(partial);
+                                if (updated.length && updated.length !== all.length) next.set(f.path, updated);
+                                else next.delete(f.path);
+                                setPartial(next);
+                                setConfirm(undefined);
+                                setSelected(old => [
+                                  ...old.filter(name => name !== f.path),
+                                  ...(updated.length ? [f.path] : []),
+                                ]);
+                              }}
+                            />
+                            #{index + 1} · L{h.start + 1}
+                          </label>
+                          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                            {h.before && <del>{"− " + h.before}</del>}
+                            {"\n"}
+                            {h.after && <ins>{"+ " + h.after}</ins>}
+                          </pre>
+                        </div>
+                      );
+                    })}
+                  </details>
+                )}
                 <details>
                   <summary>SHA-256</summary>
                   <code>

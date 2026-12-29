@@ -1,4 +1,6 @@
 {
+  "branches.hunks": "Line changes",
+  "branches.overwrite": "Conflict. Selecting the whole file replaces your changes. Select individual changes to keep the remaining lines.",
   "branches.active": "Experiment",
   "branches.primary": "Return to primary workspace",
   "branches.use": "Use in this thread",

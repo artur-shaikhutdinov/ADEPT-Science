@@ -681,6 +681,11 @@ async function runCommand(cmd: string, args: string[]) {
           const { projectId } = await openProject(client, root);
           return await client.request("worktree.checkpoints", { projectId });
         }
+        if (action === "apply-selection" && root && options.length === 1) {
+          const { projectId } = await openProject(client, root);
+          const selection = JSON.parse(options[0]);
+          return await client.request("worktree.apply", { ...selection, projectId, requestId: randomUUID() });
+        }
         if (action === "apply" && root && options.length >= 3) {
           const { projectId } = await openProject(client, root);
           const [worktreeId, reviewDigest, ...paths] = options;

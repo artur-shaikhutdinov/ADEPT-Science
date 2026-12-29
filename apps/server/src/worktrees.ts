@@ -1,5 +1,6 @@
 import path from "node:path";
-import { lstat, realpath, mkdir, unlink, chmod, rename, link } from "node:fs/promises";
+import { applyLines, differences } from "./hunks.ts";
+import { open, lstat, realpath, mkdir, unlink, chmod, rename, link } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import {
   type WorktreeRemoval,
@@ -56,7 +57,7 @@ async function regular(root: string, name: string) {
     if (st.isSymbolicLink() || (await realpath(current)) !== current) conflict("Linked worktree entry: " + name);
     if (i === parts.length - 1) {
       if (!st.isFile() || st.nlink !== 1) conflict("Expected regular file: " + name);
-      return { path: current, executable: Boolean(st.mode & 0o111) };
+      return { path: current, size: st.size, executable: Boolean(st.mode & 0o111) };
     }
     if (!st.isDirectory()) conflict("Expected directory: " + name);
   }
@@ -218,6 +219,21 @@ export async function diffWorktree(ctx: WorktreeContext, id: string): Promise<Wo
   );
   const names = new Set([...original.keys(), ...b.changes.map(file => file.path)]);
   const files: WorktreeDiff["files"] = [];
+  const budget = { cells: 4_000_000, bytes: 128 * 1024 };
+  async function small(root: string, name: string, expected: string) {
+    const file = await regular(root, name);
+    if (!file || file.size > budget.bytes) return;
+    budget.bytes -= file.size;
+    const handle = await open(file.path, "r");
+    try {
+      const bytes = Buffer.alloc(file.size);
+      if ((await handle.read(bytes)).bytesRead !== bytes.length || digest(bytes) !== expected)
+        conflict("File changed during diff");
+      return bytes;
+    } finally {
+      await handle.close();
+    }
+  }
   for (const name of Array.from(names).sort()) {
     const initial = original.get(name);
     const experiment = await fingerprint(branch, name);
@@ -228,7 +244,21 @@ export async function diffWorktree(ctx: WorktreeContext, id: string): Promise<Wo
       ? equal(initial, current)
       : !primaryChanges.has(name) && tracked.has(name) === (current.digest !== null);
     const state = equal(current, experiment) ? "applied" : unchanged ? "ready" : "conflict";
+    let hunks;
+    if (
+      (initial || tracked.has(name)) &&
+      current.digest &&
+      experiment.digest &&
+      current.digest !== experiment.digest &&
+      current.executable === experiment.executable &&
+      budget.bytes > 0
+    ) {
+      const before = await small(primary, name, current.digest);
+      const after = before && (await small(branch, name, experiment.digest));
+      if (before && after) hunks = differences(before, after, budget);
+    }
     files.push({
+      ...(hunks ? { hunks } : {}),
       path: name,
       primary: current.digest,
       experiment: experiment.digest,
@@ -341,10 +371,10 @@ export async function applyWorktree(
   try {
     const prior = project.events.find(e => e.requestId === requestId);
     if (prior) {
-      const { worktreeId, reviewDigest, paths } = prior.data;
+      const { worktreeId, reviewDigest, paths, choices } = prior.data;
       if (
         prior.type !== "WorktreeApplyRequested" ||
-        canonical({ worktreeId, reviewDigest, paths }) !== canonical(selection)
+        canonical({ worktreeId, reviewDigest, paths, ...(choices ? { choices } : {}) }) !== canonical(selection)
       )
         throw new ServiceError("REQUEST_ID_REUSED", "Different worktree operation");
       const settled = project.events.find(
@@ -364,13 +394,22 @@ export async function applyWorktree(
       return diff;
     };
     const diff = await review();
+    const choices = new Map(selection.choices?.map(c => [c.path, c]));
+    if (
+      choices.size !== (selection.choices?.length ?? 0) ||
+      [...choices.keys()].some(name => !selection.paths.includes(name))
+    )
+      conflict("Invalid reviewed selection");
     const files = selection.paths.map(name => {
       const entry = diff.files.find(f => f.path === name);
-      if (!entry || entry.state !== "ready") conflict("Unresolved worktree change: " + name);
+      const pick = choices.get(name);
+      if (!entry || entry.state === "applied" || (entry.state === "conflict") !== !!pick?.resolveConflict)
+        conflict("Unresolved worktree change: " + name);
+      if (pick?.hunks?.some(index => !entry.hunks?.[index])) conflict("Invalid hunk selection");
       const { path, primary, experiment, primaryExecutable, experimentExecutable } = entry;
       return { path, primary, experiment, primaryExecutable, experimentExecutable };
     });
-    const data = applyCheckpointSchema.parse({ ...selection, head: info.head, indexDigest: diff.primaryIndex, files });
+
     for (const file of files) {
       for (const [dir, expected] of [
         [primary, file.primary],
@@ -384,6 +423,14 @@ export async function applyWorktree(
         });
       }
     }
+    for (const file of files) {
+      const selected = choices.get(file.path)?.hunks;
+      if (!selected) continue;
+      const hunks = diff.files.find(f => f.path === file.path)?.hunks;
+      if (!file.primary || !hunks) conflict("Hunks not available");
+      file.experiment = project.put(applyLines(project.bytes(file.primary), hunks, selected));
+    }
+    const data = applyCheckpointSchema.parse({ ...selection, head: info.head, indexDigest: diff.primaryIndex, files });
     await review();
     const checkpoint = project.commit({ type: "WorktreeApplyRequested", requestId, data });
     try {

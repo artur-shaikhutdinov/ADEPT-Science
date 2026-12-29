@@ -75,6 +75,27 @@ test("two controlled worktrees share a reviewed snapshot and preserve the author
     const ctx = { project: p, root, hostDir: host, trusted: true };
     const inspect = () => diffWorktree(ctx, first.worktreeId);
     assert.deepEqual((await inspect()).files, []);
+    const experimentFile = path.join(host, "worktrees", first.worktreeId, "model.py");
+    put("model.py", "edited\r\nsame\r\nauthor");
+    fs.writeFileSync(experimentFile, "agent\r\nsame\r\nnew");
+    const review = await inspect();
+    assert.equal(review.files[0].hunks?.length, 2);
+    const selected = {
+      worktreeId: first.worktreeId,
+      reviewDigest: review.reviewDigest,
+      paths: ["model.py"],
+      choices: [{ path: "model.py", resolveConflict: true as const, hunks: [1] }],
+    };
+    await assert.rejects(
+      applyWorktree(ctx, { ...selected, choices: [{ path: "model.py", hunks: [1] }] }, "unsafe"),
+      /Unresolved/,
+    );
+    const receipt = await applyWorktree(ctx, selected, "partial");
+    assert.equal(fs.readFileSync(path.join(root, "model.py"), "utf8"), "edited\r\nsame\r\nnew");
+    assert.deepEqual(await applyWorktree(ctx, selected, "partial"), receipt);
+    await restoreCheckpoint(ctx, receipt.checkpointId, "undo-partial");
+    assert.equal(fs.readFileSync(path.join(root, "model.py"), "utf8"), "edited\r\nsame\r\nauthor");
+    put("model.py", "author");
     fs.writeFileSync(path.join(host, "worktrees", first.worktreeId, "model.py"), "experiment");
     fs.writeFileSync(path.join(host, "worktrees", first.worktreeId, "analysis.py"), "new");
     assert.deepEqual(
