@@ -22,3 +22,4 @@ export * from "./threads.ts";
 export * from "./transport.ts";
 export * from "./turns.ts";
 export * from "./workspace.ts";
+export * from "./worktrees.ts";

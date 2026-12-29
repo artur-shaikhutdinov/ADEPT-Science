@@ -15,6 +15,8 @@ import {
   ServiceError,
   skillPinChangeSchema,
   unitSkillRunSchema,
+  worktreeIntentSchema,
+  worktreeCompletionSchema,
   validatePermissionMode,
   verificationCheckSchema,
   type Command,
@@ -49,6 +51,24 @@ export function eventSchemaOf(state: ProjectState, { type, data }: Pick<Command,
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   switch (e.type) {
+    case "WorktreeRequested": {
+      const parsed = worktreeIntentSchema.safeParse(d);
+      if (
+        !parsed.success ||
+        state.events.some(event => event.type === "WorktreeRequested" && event.data.worktreeId === d.worktreeId)
+      )
+        throw new ServiceError("INVALID_REQUEST", "Invalid or duplicate worktree intent");
+      break;
+    }
+    case "WorktreeSettled": {
+      const prior = state.events.findLast(
+        event =>
+          ["WorktreeRequested", "WorktreeSettled"].includes(event.type) && event.data.worktreeId === d.worktreeId,
+      );
+      if (!worktreeCompletionSchema.safeParse(d).success || prior?.type !== "WorktreeRequested")
+        throw new ServiceError("INVALID_REQUEST", "No pending worktree creation");
+      break;
+    }
     case "UnitSkillChecked": {
       const run = unitSkillRunSchema.safeParse(d);
       if (!run.success) throw new ServiceError("INVALID_REQUEST", "Invalid unit check");

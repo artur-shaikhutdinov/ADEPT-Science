@@ -1,0 +1,44 @@
+import { z } from "zod";
+import { sha256Schema } from "./primitives.ts";
+
+export const worktreeFileName = z
+  .string()
+  .min(1)
+  .max(1024)
+  .refine(
+    name =>
+      !/[\\:\x00-\x1f\ufffd]/.test(name) &&
+      name.split("/").every(part => part !== "" && !/[. ]$/.test(part) && !/^\.(git|adept)$/i.test(part)),
+  );
+export const changeEntry = z.strictObject({
+  path: worktreeFileName,
+  status: z.string().length(2),
+  selected: z.boolean(),
+  digest: sha256Schema.nullable(),
+  executable: z.boolean(),
+});
+export const worktreePreviewSchema = z.strictObject({
+  head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+  indexDigest: sha256Schema,
+  changes: z.array(changeEntry).max(4096),
+});
+export type WorktreePreview = z.infer<typeof worktreePreviewSchema> & { reviewDigest: string };
+export const worktreeSelection = z.strictObject({
+  includeNew: z.array(worktreeFileName).max(4096).default([]),
+  excludeTracked: z.array(worktreeFileName).max(4096).default([]),
+});
+export const createWorktreeSchema = worktreeSelection.extend({ reviewDigest: sha256Schema });
+export const worktreeIntentSchema = createWorktreeSchema.extend({
+  worktreeId: z.uuid(),
+  snapshot: sha256Schema,
+  head: worktreePreviewSchema.shape.head,
+  objects: z.array(sha256Schema).max(4096),
+});
+export const worktreeCompletionSchema = z.strictObject({ worktreeId: z.uuid(), status: z.enum(["created", "failed"]) });
+export type WorktreeCreation = z.infer<typeof createWorktreeSchema>;
+export type WorktreeInfo = {
+  worktreeId: string;
+  head: string;
+  snapshot: string;
+  status: "creating" | "created" | "failed";
+};

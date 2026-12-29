@@ -1,5 +1,6 @@
 // The files, git state and terminals of an open project: `workspace.*`, `terminal.*`.
 import { randomUUID } from "node:crypto";
+import { previewWorktree, createWorktree, worktrees } from "../worktrees.ts";
 import { skillCatalog, pinProjectSkill } from "../skills.ts";
 import { currentSkillPins } from "../../../../packages/domain/src/skill-selection.ts";
 import type { TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
@@ -19,6 +20,15 @@ export function workspaceHandlers(host: WorkspaceHost) {
   });
   return {
     mapped: {
+      "worktree.preview": ({ projectId, includeNew, excludeTracked }) => {
+        const { root, trusted } = host.requireProject(projectId);
+        return previewWorktree(root, trusted, includeNew, excludeTracked);
+      },
+      "worktree.list": ({ projectId }) => Array.from(worktrees(host.requireProject(projectId).project).values()),
+      "worktree.create": ({ projectId, requestId, ...selection }) => {
+        const { root, trusted, project } = host.requireProject(projectId);
+        return createWorktree(project, root, host.hostDir, trusted, requestId, selection);
+      },
       "skill.list": ({ projectId }) => {
         const { root, project } = host.requireProject(projectId);
         return skillCatalog(root, { hostDir: host.hostDir, projectId: project.projectId });

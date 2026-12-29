@@ -280,7 +280,9 @@ function manifestObjects(m: ResultManifest) {
 function collectEventHashes(e: EventRecord): string[] {
   const d = e.data;
   const hashes: string[] = [];
-  if (e.type === "TargetChanged" || e.type === "BindingTargetChanged") {
+  if (e.type === "WorktreeRequested") {
+    hashes.push(String(d.snapshot), ...(d.objects as string[]));
+  } else if (e.type === "TargetChanged" || e.type === "BindingTargetChanged") {
     hashes.push(String(d.target));
   } else if (e.type === "RunRequested") {
     for (const k of ["target", "source", "environment"]) hashes.push(String(d[k]));

@@ -669,6 +669,35 @@ async function runCommand(cmd: string, args: string[]) {
         const opened = await openProject(client, root);
         return await client.request("project.rerunVerify", { attemptId }, { projectId: opened.projectId });
       }
+      case "worktree": {
+        const [action, root, ...options] = args;
+        if (!root || !["list", "preview", "create"].includes(action))
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "adept worktree list|preview|create PROJECT [SHA256] [--include=PATH] [--exclude=PATH]",
+          );
+        const reviewDigest = action === "create" ? options.shift() : undefined;
+        if (action === "create" && !reviewDigest)
+          throw new ServiceError("INVALID_REQUEST", "Missing reviewed snapshot digest");
+        const includeNew: string[] = [],
+          excludeTracked: string[] = [];
+        for (const option of options) {
+          if (action !== "list" && option.startsWith("--include=")) includeNew.push(option.slice(10));
+          else if (action !== "list" && option.startsWith("--exclude=")) excludeTracked.push(option.slice(10));
+          else throw new ServiceError("INVALID_REQUEST", "Unexpected worktree argument");
+        }
+        const { projectId } = await openProject(client, root);
+        if (action === "list") return await client.request("worktree.list", { projectId });
+        if (reviewDigest)
+          return await client.request("worktree.create", {
+            projectId,
+            requestId: randomUUID(),
+            reviewDigest,
+            includeNew,
+            excludeTracked,
+          });
+        return await client.request("worktree.preview", { projectId, includeNew, excludeTracked });
+      }
       case "skill": {
         const [action, root, skillId, version, digest, expected] = args;
         if ((action === "list" || action === "pins") && root && args.length === 2) {
