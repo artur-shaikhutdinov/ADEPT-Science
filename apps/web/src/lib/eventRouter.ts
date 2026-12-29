@@ -56,6 +56,8 @@ const LEAVES_APPROVALS: ReadonlySet<string> = new Set([
   "LeanFileChecked",
   "UnitSkillChecked",
   "SkillPolicyChanged",
+  "NotebookBatchStarted",
+  "NotebookBatchEnded",
   "NotebookSaved",
   "SkillCopied",
   "SkillPinned",

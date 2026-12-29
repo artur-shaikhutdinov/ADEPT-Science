@@ -110,6 +110,15 @@ export function prepareSandboxSpawn(opts: RuntimeOptions & { runtime: ScriptRunt
   return prepareRuntime(opts, resolveRuntime(opts.runtime));
 }
 
+// Use the frozen dependency snapshot in the input directory, never system site-packages.
+export function prepareKernelSandbox(opts: RuntimeOptions, exe: string, version: string) {
+  if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw Error("Kernel isolation required");
+  return prepareRuntime(
+    { ...opts, runtime: "python" as const },
+    { exe, version, baseArgs: ["-S", "-s", "-X", "utf8", "-u"] },
+  );
+}
+
 // Internal only. Never expose executable paths on the script RPC.
 export function prepareLeanSandbox(opts: RuntimeOptions, exe: string, version: string) {
   if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw new Error("Lean requires isolation");

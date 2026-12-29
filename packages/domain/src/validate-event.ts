@@ -19,6 +19,8 @@ import {
   digest,
   skillCopyEventSchema,
   skillPolicyChangeSchema,
+  batchSchema,
+  kernelExitSchema,
   notebookVersionSchema,
   skillPinChangeSchema,
   unitSkillRunSchema,
@@ -144,6 +146,23 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       );
       if (!prior || prior.eventId !== run.data.pinEventId || recordedSkillPin(prior).pin.sourceId !== "builtin")
         throw new ServiceError("CONFIG_CONFLICT", "The reviewed method has changed.");
+      break;
+    }
+    case "NotebookBatchStarted": {
+      const batch = batchSchema.safeParse(d);
+      const version = state.events.find(e => e.type === "NotebookSaved" && e.eventId === d.versionId);
+      if (!batch.success || !version || batch.data.positions.some(i => i >= Number(version.data.cells)))
+        throw new ServiceError("INVALID_REQUEST", "Invalid notebook selection");
+      break;
+    }
+    case "NotebookBatchEnded": {
+      const prior = state.events.findLast(
+        e =>
+          (e.type === "NotebookBatchStarted" && e.eventId === d.runId) ||
+          (e.type === "NotebookBatchEnded" && e.data.runId === d.runId),
+      );
+      if (!kernelExitSchema.safeParse(d).success || prior?.type !== "NotebookBatchStarted")
+        throw new ServiceError("INVALID_REQUEST", "Unknown or completed notebook run");
       break;
     }
     case "NotebookSaved": {

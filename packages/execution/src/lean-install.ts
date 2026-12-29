@@ -1,8 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { fileDigest, download, extract } from "./archives.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { pipeline } from "node:stream/promises";
 import { checkLeanFile } from "./lean.ts";
 
 export const version = "4.37.1";
@@ -12,38 +10,6 @@ const releases = new Map([
   ["darwin-x64", ["darwin", "ec5de78c1ee5749b68de230e7181211d99ab79517b674d63f05ddeee94682b27"]],
   ["darwin-arm64", ["darwin_aarch64", "0df6123af7fc756bd9f5688afebf700f1bf6412d997e581b27e341afb45c8a75"]],
 ]);
-export async function fileDigest(file: string, signal?: AbortSignal) {
-  const hash = createHash("sha256");
-  for await (const chunk of fs.createReadStream(file, { signal })) hash.update(chunk);
-  return hash.digest("hex");
-}
-async function download(url: string, destination: string, sha256: string, signal?: AbortSignal) {
-  const temporary = destination + "." + randomUUID();
-  try {
-    const response = await fetch(url, {
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(900000)]) : AbortSignal.timeout(900000),
-    });
-    if (!response.ok || !response.body) throw new Error("Lean download failed " + response.status);
-    await pipeline(
-      response.body,
-      async function* (chunks) {
-        let size = 0;
-        for await (const chunk of chunks) {
-          size += chunk.length;
-          if (size > 1500000000) throw new Error("Lean archive exceeds size limit");
-          yield chunk;
-        }
-      },
-      fs.createWriteStream(temporary, { flags: "wx", mode: 0o600 }),
-      { signal },
-    );
-    if ((await fileDigest(temporary, signal)) !== sha256) throw new Error("Lean archive digest mismatch");
-    fs.renameSync(temporary, destination);
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
-}
-
 export async function installLean(hostDir: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const release = releases.get(process.platform + "-" + process.arch);
@@ -78,26 +44,7 @@ export async function installLean(hostDir: string, signal?: AbortSignal) {
   if ((await fileDigest(archive, signal)) !== sha256) throw new Error("Lean archive digest mismatch");
   const stage = fs.mkdtempSync(path.join(tools, "prepare-"));
   try {
-    const tar =
-      process.platform === "win32"
-        ? path.join(process.env.SystemRoot ?? "C:/Windows", "System32", "tar.exe")
-        : "/usr/bin/tar";
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(tar, ["-xf", archive, "-C", stage], {
-        windowsHide: true,
-        stdio: "ignore",
-        signal,
-        timeout: 300000,
-        env: { SystemRoot: process.env.SystemRoot, PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" },
-      });
-      let error: Error | undefined;
-      child.on("error", e => {
-        error = e;
-      });
-      child.once("close", code =>
-        error || code !== 0 ? reject(error ?? new Error("Lean extraction failed")) : resolve(),
-      );
-    });
+    await extract(archive, stage, signal);
     const prefix = path.join(stage, folder);
     const executableSha256 = await fileDigest(path.join(prefix, exe), signal);
     const result = await activate(prefix, executableSha256);

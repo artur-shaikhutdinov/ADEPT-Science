@@ -2,10 +2,12 @@
 // `host.projects.*`, `host.inbox.*`, `project.*`, `journal.*`. The host keeps what they work on: it opens and closes the
 // projects and sends the inbox to its subscribers. Not here: `project.demo` (samples.ts), `project.evidence` (graph.ts)
 // and `project.rerunVerify` (science.ts).
+import { notebookRun, notebookRuns, cancelKernel, startBatch } from "../kernel.ts";
 import * as books from "../notebooks.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import {
+  ServiceError,
   failureOf,
   provenance,
   type CellExecution,
@@ -27,7 +29,8 @@ import {
 
 type OpenedProject = Pick<ProjectRuntime, "projectId" | "root" | "project" | "trusted">;
 
-export type ProjectsHost = ProjectHost<"projectId" | "project" | "journalSubs"> & {
+export type ProjectsHost = ProjectHost<"projectId" | "project" | "journalSubs" | "trusted"> & {
+  getHostDir: () => string;
   openProject: (root: string, options: { mustExist: boolean; expectedProjectId?: string }) => OpenedProject;
   /** Refuses while the project has active work. */
   closeProject: (projectIdOrRoot: string) => Promise<{ closed: string }>;
@@ -113,6 +116,15 @@ export function projectsHandlers(host: ProjectsHost) {
         assertFullPath("dest path", dest);
         return moveSnapshot(src, dest);
       },
+      "notebook.run": ({ projectId, requestId, ...batch }) => {
+        const rt = host.requireProject(projectId);
+        if (!rt.trusted) throw new ServiceError("UNAUTHORIZED", "Notebook execution requires a trusted project");
+        return startBatch(rt.project, host.getHostDir(), requestId, batch);
+      },
+      "notebook.runs": ({ projectId, versionId }) => notebookRuns(host.requireProject(projectId).project, versionId),
+      "notebook.result": ({ projectId, versionId, runId }) =>
+        notebookRun(host.requireProject(projectId).project, versionId, runId),
+      "notebook.cancel": ({ projectId, runId }) => cancelKernel(host.requireProject(projectId).project, runId),
       "notebook.history": ({ projectId }) => books.history(host.requireProject(projectId).project),
       "notebook.upload": ({ projectId, uploadId, offset, base64 }) =>
         books.upload(host.requireProject(projectId).project, uploadId, offset, base64),

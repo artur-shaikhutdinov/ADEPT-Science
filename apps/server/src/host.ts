@@ -1,4 +1,5 @@
 import { Zotero } from "./zotero.ts";
+import { kernelBusy, stopKernel } from "./kernel.ts";
 import { cancelDataForHostStop, recoverDataStaging, hasActiveData } from "./data.ts";
 import { setHostKey } from "./dataLinks.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
@@ -219,6 +220,7 @@ const HOST_STOP_LIMIT_MS = 5000;
 
 /** Whether the project has work that closing it would break off. The user has to wait for it or cancel it first. */
 const isBusy = (rt: ProjectRuntime) =>
+  kernelBusy(rt.project) ||
   hasActiveData(rt.project) ||
   rt.demoBusy ||
   rt.lateWrites > 0 ||
@@ -1070,6 +1072,7 @@ export class HostServer {
     science: this.science,
   };
   private readonly projectMethods = projectsHandlers({
+    getHostDir: () => this.hostDir,
     ...this.handlerHost,
     openProject: (root, options) => this.openProject(root, options),
     closeProject: id => this.closeProject(id),
@@ -1178,6 +1181,7 @@ export class HostServer {
         rt.jobs.cancelForHostStop(deadline),
         cancelTexForHostStop(rt, deadline),
         cancelDataForHostStop(rt.project, deadline),
+        stopKernel(rt.project, deadline),
       ]),
     );
     for (const rt of [...this.projects.values()]) {

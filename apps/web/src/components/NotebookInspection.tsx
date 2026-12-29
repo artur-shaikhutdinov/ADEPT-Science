@@ -1,3 +1,4 @@
+import type { NotebookRun } from "../../../../packages/contracts/src/browser.ts";
 import React from "react";
 import type { Send } from "../lib/dispatcher.ts";
 import {
@@ -243,6 +244,16 @@ export function NotebookInspection({ locale, rpc }: { locale: Locale; rpc?: Send
           </>
         )}
       </fieldset>
+      {rpc && view?.saved && !dirty && editing === undefined && (
+        <PythonBatch
+          key={view.saved.eventId}
+          rpc={rpc}
+          locale={locale}
+          versionId={view.saved.eventId}
+          positions={view.book.cells.filter(c => c.kind === "code").map(c => c.index)}
+          current={position}
+        />
+      )}
       {error && <p role="alert">{t(error)}</p>}
       {view && (
         <>
@@ -306,5 +317,129 @@ export function NotebookInspection({ locale, rpc }: { locale: Locale; rpc?: Send
         </>
       )}
     </section>
+  );
+}
+
+function PythonBatch({
+  rpc,
+  locale,
+  versionId,
+  positions,
+  current,
+}: {
+  rpc: Send;
+  locale: Locale;
+  versionId: string;
+  positions: number[];
+  current: number;
+}) {
+  const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
+  const [rows, setRows] = React.useState<NotebookRun[]>([]);
+  const [selected, setSelected] = React.useState<string>();
+  const [result, show] = React.useState<NotebookRun>();
+  const [busy, wait] = React.useState(true);
+  const [error, fail] = React.useState(false);
+  const send = React.useRef(rpc);
+  send.current = rpc;
+  const running = rows.find(r => r.outcome === "running");
+  React.useEffect(() => {
+    let live = true;
+    void send.current("notebook.runs", { versionId }).then(
+      r => {
+        if (live) {
+          setRows(r);
+          setSelected(r[0]?.runId);
+          wait(false);
+        }
+      },
+      () => {
+        if (live) {
+          fail(true);
+          wait(false);
+        }
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [versionId]);
+  React.useEffect(() => {
+    if (!selected) return;
+    let live = true,
+      timer: ReturnType<typeof setTimeout> | undefined;
+    async function poll(runId: string) {
+      try {
+        const answer = await send.current("notebook.result", { versionId, runId });
+        if (!live) return;
+        show(answer);
+        fail(false);
+        if (answer.outcome === "running") timer = setTimeout(() => void poll(runId), 500);
+        else setRows(r => r.map(row => (row.runId === runId ? answer : row)));
+      } catch {
+        if (live) fail(true);
+      }
+    }
+    void poll(selected);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [selected, versionId]);
+  async function run(batch: number[]) {
+    wait(true);
+    fail(false);
+    try {
+      const item = await rpc("notebook.run", { versionId, requestId: crypto.randomUUID(), positions: batch });
+      setRows(old => [item, ...old]);
+      setSelected(item.runId);
+    } catch {
+      fail(true);
+    } finally {
+      wait(false);
+    }
+  }
+  if (!positions.length) return null;
+  return (
+    <details>
+      <summary>
+        {t("notebook.python")} {running ? "…" : ""}
+      </summary>
+      <p>{t("notebook.clean")}</p>
+      <fieldset disabled={busy || !!running} style={{ border: 0, padding: 0, minWidth: 0 }}>
+        <button disabled={!positions.includes(current)} onClick={() => void run([current])}>
+          {t("notebook.single")}
+        </button>
+        <button disabled={!positions.includes(current)} onClick={() => void run(positions.filter(i => i <= current))}>
+          {t("notebook.prefix")}
+        </button>
+        <button onClick={() => void run(positions)}>{t("notebook.all")}</button>
+      </fieldset>
+      {running && (
+        <button onClick={() => void rpc("notebook.cancel", { runId: running.runId }).catch(() => fail(true))}>
+          {t("common.cancel")}
+        </button>
+      )}
+      {error && <p role="alert">{t("notebook.runError")}</p>}
+      {!!rows.length && (
+        <select
+          aria-label={t("notebook.runs")}
+          disabled={!!running}
+          value={selected}
+          onChange={e => setSelected(e.target.value)}
+          style={{ maxWidth: "100%" }}
+        >
+          {rows.map(row => (
+            <option key={row.runId} value={row.runId}>
+              {row.runId.slice(0, 8)} · {t(("notebook." + row.outcome) as Parameters<typeof translate>[1])}
+            </option>
+          ))}
+        </select>
+      )}
+      {result?.runId === selected && result?.output && (
+        <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "32vh", overflow: "auto" }}>
+          {result.output}
+        </pre>
+      )}
+    </details>
   );
 }

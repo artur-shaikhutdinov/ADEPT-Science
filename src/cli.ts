@@ -1,3 +1,4 @@
+import { installKernel } from "../packages/execution/src/kernel-install.ts";
 import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
 import { installLean } from "../packages/execution/src/lean-install.ts";
 import { resolveHostDir } from "../packages/contracts/src/host-dir.ts";
@@ -209,6 +210,7 @@ function readOptions(cmd: string, args: string[]): Record<string, unknown> {
 }
 
 async function runCommand(cmd: string, args: string[]) {
+  if (cmd === "notebook" && args.length === 1 && args[0] === "install-python") return installKernel(resolveHostDir());
   if (cmd === "lean" && args.length === 1 && args[0] === "install") return installLean(resolveHostDir());
   if (cmd === "publication" && args[0] === "verify" && args[1]) return verifyPublication(args[1]);
   if (cmd === "restore") {

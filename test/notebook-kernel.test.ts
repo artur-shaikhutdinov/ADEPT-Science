@@ -1,0 +1,79 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { digest, provenance } from "../packages/contracts/src/index.ts";
+import { Project } from "../packages/storage/src/index.ts";
+import { upload, save } from "../apps/server/src/notebooks.ts";
+import { startBatch, notebookRun, cancelKernel, kernelBusy } from "../apps/server/src/kernel.ts";
+
+test(
+  "fresh isolated Python batches bind streams and errors to notebook revisions",
+  { skip: !process.env.ADEPT_TEST_IPYKERNEL },
+  async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT ядро "));
+    const project = new Project(path.join(dir, "project"));
+    t.after(() => {
+      project.close();
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    });
+    const cells = ["a=6", "print(a)", "a*7", "1/0", "import time;time.sleep(45)"].map((source, i) => ({
+      cell_type: "code",
+      id: "a" + i,
+      metadata: {},
+      source,
+      execution_count: null,
+      outputs: [],
+    }));
+    const bytes = Buffer.from(
+      JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: { kernelspec: { argv: ["false"] } }, cells }),
+    );
+    upload(project, "u", 0, bytes.toString("base64"));
+    const { eventId: versionId } = save(project, "u", "s", {
+      notebookId: randomUUID(),
+      name: "run.ipynb",
+      size: bytes.length,
+      digest: digest(bytes),
+      previous: null,
+    });
+    const batch = { versionId, positions: [0, 1, 2] };
+    assert.throws(() => startBatch(project, dir, "missing", batch), /ipykernel/);
+    const installed = process.env.ADEPT_TEST_IPYKERNEL!;
+    const wait = async (runId: string) => {
+      while (kernelBusy(project)) await new Promise(r => setTimeout(r, 50));
+      return notebookRun(project, versionId, runId);
+    };
+    const first = startBatch(project, installed, "one", batch);
+    assert.equal(startBatch(project, installed, "one", batch).runId, first.runId);
+    assert.throws(() => startBatch(project, installed, "two", batch), /active/);
+    const done = await wait(first.runId);
+    assert.equal(done.outcome, "completed");
+    assert.match(done.output!, /6\s+\[3\] ok\s+42/);
+    const report = JSON.parse(project.bytes(done.reportDigest!).toString());
+    const revisions = new Map<string, string>(
+      report.trace.map((s: { cell: string; revision: string }) => [s.cell, s.revision]),
+    );
+    revisions.set("a0", digest("edited"));
+    const deps = provenance(report.trace, report.trace[2].executionId, revisions);
+    assert.equal(deps.status, "conservative");
+    assert.deepEqual(
+      deps.predecessors?.map(step => step.cell),
+      ["a1"],
+    );
+    assert.deepEqual(
+      deps.outdated?.map(step => step.cell),
+      ["a0"],
+    );
+    const other = startBatch(project, installed, "fresh", { versionId, positions: [2] });
+    const fresh = await wait(other.runId);
+    assert.equal(fresh.outcome, "failed");
+    assert.match(fresh.output!, /NameError/);
+    const slow = startBatch(project, installed, "slow", { versionId, positions: [4] });
+    assert.equal(cancelKernel(project, first.runId), false);
+    assert.equal(cancelKernel(project, slow.runId), true);
+    assert.equal((await wait(slow.runId)).outcome, "cancelled");
+    assert.ok(project.verify().ok);
+  },
+);

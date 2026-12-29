@@ -280,7 +280,8 @@ function manifestObjects(m: ResultManifest) {
 function collectEventHashes(e: EventRecord): string[] {
   const d = e.data;
   const hashes: string[] = [];
-  if (e.type === "NotebookSaved") hashes.push(String(d.digest));
+  if (e.type === "NotebookBatchEnded" && d.reportDigest) hashes.push(String(d.reportDigest));
+  else if (e.type === "NotebookSaved") hashes.push(String(d.digest));
   else if (e.type === "SkillCopied") {
     for (const file of d.files as Array<{ digest: string }>) hashes.push(file.digest);
   } else if (e.type === "LeanFileChecked") {

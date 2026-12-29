@@ -113,3 +113,27 @@ export function editNotebook(
   inspectNotebook(result);
   return result;
 }
+
+export const batchSchema = z.strictObject({
+  versionId: z.uuid(),
+  positions: z
+    .array(z.number().int().nonnegative())
+    .min(1)
+    .max(1024)
+    .refine(a => a.every((n, i) => !i || n > a[i - 1])),
+});
+export type NotebookBatch = z.infer<typeof batchSchema>;
+export const kernelExitSchema = z.strictObject({
+  runId: z.uuid(),
+  outcome: z.enum(["completed", "failed", "cancelled", "interrupted"]),
+  reportDigest: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+});
+export type NotebookRun = NotebookBatch & {
+  runId: string;
+  outcome: "running" | z.infer<typeof kernelExitSchema>["outcome"];
+  reportDigest?: string;
+  output?: string;
+};

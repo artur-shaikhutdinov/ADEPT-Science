@@ -9,6 +9,16 @@ module.exports = {
       if (!existsSync(path.join(__dirname, "../../dist", name))) throw new Error(`dist/${name} is missing`);
     }
   },
+  async afterPack({ electronPlatformName, arch, appOutDir, packager }) {
+    const { managerArtifacts, prepareManager } = await import("../../packages/execution/src/managers.ts");
+    const cpu = { 1: "x64", 3: "arm64" }[arch];
+    const resources =
+      electronPlatformName === "darwin"
+        ? path.join(appOutDir, packager.appInfo.productFilename + ".app", "Contents", "Resources")
+        : path.join(appOutDir, "resources");
+    const dir = path.join(resources, "app", "science", "managers");
+    for (const artifact of managerArtifacts(electronPlatformName + "-" + cpu)) await prepareManager(dir, artifact);
+  },
   appId: "science.adept.desktop",
   productName: "ADEPT Science",
   executableName: "adept-science",

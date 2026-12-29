@@ -193,6 +193,15 @@ jobs:
         shell: pwsh
         run: ./scripts/v064-ci-lean.ps1
 
+      - name: Prepare locked Python notebook dependencies
+        if: steps.changes.outputs.docs_only != 'true'
+        shell: pwsh
+        run: |
+          $env:ADEPT_HOST_DIR = Join-Path $env:RUNNER_TEMP 'notebook-host'
+          node src/cli.ts notebook install-python
+          if ($LASTEXITCODE) { throw "Python kernel installation failed" }
+          "ADEPT_TEST_IPYKERNEL=$env:ADEPT_HOST_DIR" | Add-Content $env:GITHUB_ENV
+
       - name: Unit & integration test suite
         if: steps.changes.outputs.docs_only != 'true'
         run: pnpm test
