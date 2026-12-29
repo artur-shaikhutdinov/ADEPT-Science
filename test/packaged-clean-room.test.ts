@@ -95,13 +95,21 @@ with socket.socket() as sock:
   );
 
   // Start outside the repository with only the selected runtime and OS dependencies.
+  const env = cleanProfile(path.join(tmp, "profile"));
+  // macOS limits Unix socket paths to 103 bytes. Keep the working directory and HOME multilingual.
+  const socketDir = process.platform === "darwin" ? fs.mkdtempSync("/tmp/adept-") : undefined;
+  if (socketDir) env.TMPDIR = socketDir;
   const child = spawn(process.execPath, [distDaemon, hostDir], {
     cwd: tmp,
-    env: { ...cleanProfile(path.join(tmp, "profile")), ADEPT_HOST_DIR: hostDir },
-    stdio: "ignore",
+    env: { ...env, ADEPT_HOST_DIR: hostDir },
+    stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
   });
 
+  let startupError = "";
+  child.stderr.on("data", chunk => {
+    startupError = (startupError + chunk.toString()).slice(-2048);
+  });
   t.after(async () => {
     try {
       const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
@@ -115,12 +123,14 @@ with socket.socket() as sock:
     }
     await pause(150);
     if (child.exitCode === null) child.kill();
+    if (socketDir) fs.rmSync(socketDir, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
   });
 
   // Wait for host-daemon to publish connection info.
   let ready = false;
   for (let i = 0; i < 120; i++) {
+    if (child.exitCode !== null || child.signalCode !== null) break;
     try {
       readHostConnectionInfo(hostDir);
       ready = true;
@@ -129,7 +139,7 @@ with socket.socket() as sock:
       await pause(50);
     }
   }
-  assert.ok(ready, "Clean-room dist/host-daemon.mjs failed to start");
+  assert.ok(ready, "Clean-room dist/host-daemon.mjs failed to start: " + startupError);
 
   const { client } = await HostClient.connect({ hostDir, transport: "ws", clientKind: "test" });
   t.after(() => client.close());

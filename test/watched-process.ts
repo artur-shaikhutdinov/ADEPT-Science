@@ -48,6 +48,13 @@ export class WatchedProcess {
 
   /** Ends the process if it still runs, and never another one. */
   kill(): void {
-    if (this.runs) process.kill(this.pid, "SIGKILL");
+    if (!this.runs) return;
+    try {
+      process.kill(this.pid, "SIGKILL");
+    } catch (error) {
+      // The process can exit between the identity check and the signal.
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      this.over = true;
+    }
   }
 }
