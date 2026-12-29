@@ -8,7 +8,7 @@ import { extract, fileDigest } from "./archives.ts";
 import { z } from "zod";
 import { runPythonCells } from "./python-cells.ts";
 
-const python = "3.14.11";
+export const python = "3.14.11";
 const sha = z.string().regex(/^[0-9a-f]{64}$/);
 const pinSchema = z.strictObject({
   environmentDigest: sha,

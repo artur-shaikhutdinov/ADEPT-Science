@@ -7,8 +7,34 @@ import { randomUUID } from "node:crypto";
 import { digest, provenance } from "../packages/contracts/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { upload, save } from "../apps/server/src/notebooks.ts";
-import { captureRun, startBatch, notebookRun, cancelKernel, kernelBusy } from "../apps/server/src/kernel.ts";
+import {
+  environments,
+  captureRun,
+  startBatch,
+  notebookRun,
+  cancelKernel,
+  kernelBusy,
+} from "../apps/server/src/kernel.ts";
 
+test("environment inventory distinguishes missing installations from damaged profiles without leaking paths", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept profiles "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profiles = await environments(root);
+  assert.deepEqual(
+    profiles.map(p => p.state),
+    ["missing", "missing"],
+  );
+  for (const p of profiles)
+    fs.mkdirSync(path.join(root, "toolchains", (p.engine === "python" ? "ipykernel-" : "lean-") + p.version), {
+      recursive: true,
+    });
+  const invalid = await environments(root);
+  assert.deepEqual(
+    invalid.map(p => p.state),
+    ["invalid", "invalid"],
+  );
+  assert.ok(!JSON.stringify(invalid).includes(path.basename(root)));
+});
 test(
   "fresh isolated Python batches bind streams and errors to notebook revisions",
   { skip: !process.env.ADEPT_TEST_IPYKERNEL },
@@ -45,6 +71,13 @@ test(
       while (kernelBusy(project)) await new Promise(r => setTimeout(r, 50));
       return notebookRun(project, versionId, runId);
     };
+    const env = (await environments(installed)).find(p => p.engine === "python");
+    assert.ok(env?.state === "installed");
+    assert.ok(env.packages.some(name => name.startsWith("ipykernel-")));
+    assert.throws(
+      () => startBatch(project, installed, "bad-pin", { ...batch, profileDigest: "0".repeat(64) }),
+      /profile changed/,
+    );
     const first = startBatch(project, installed, "one", batch);
     assert.equal(startBatch(project, installed, "one", batch).runId, first.runId);
     assert.throws(() => startBatch(project, installed, "two", batch), /active/);

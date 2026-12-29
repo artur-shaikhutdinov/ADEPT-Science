@@ -1,4 +1,4 @@
-import { batchSchema, type NotebookRun } from "../notebook.ts";
+import { batchSchema, type NotebookEnvironment, type NotebookRun } from "../notebook.ts";
 import { notebookChunk, notebookLimit, notebookSaveSchema, type NotebookVersion } from "../notebook.ts";
 import { z } from "zod";
 import {
@@ -194,7 +194,10 @@ export const projectsMethods = {
     params: z.object({ src: requiredText("src path"), dest: requiredText("dest path") }),
     errors: ["CORRUPT_STORE", "PROJECT_TOO_NEW"],
   }),
-  /** The notebook trace that ships with the app. */
+  "environment.list": returns<{ trusted: boolean; profiles: NotebookEnvironment[] }>()({
+    params: z.strictObject({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
   "notebook.run": returns<NotebookRun>()({
     params: batchSchema.extend({ projectId, requestId: z.uuid() }),
     errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "INVALID_REQUEST", "UNAUTHORIZED", "REQUEST_ID_REUSED"],

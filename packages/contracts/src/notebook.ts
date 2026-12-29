@@ -115,8 +115,17 @@ export function editNotebook(
   return result;
 }
 
+export type NotebookEnvironment = {
+  engine: "python" | "lean4";
+  version: string;
+  packages: string[];
+} & ({ state: "installed"; profileDigest: string; executableDigest: string } | { state: "missing" | "invalid" });
 export const batchSchema = z.strictObject({
   engine: z.enum(["python", "lean4"]).optional(),
+  profileDigest: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   versionId: z.uuid(),
   positions: z
     .array(z.number().int().nonnegative())

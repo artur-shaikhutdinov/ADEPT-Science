@@ -824,6 +824,12 @@ async function runCommand(cmd: string, args: string[]) {
           "adept skill list|pins PROJECT, pin PROJECT ID VERSION SHA256 new|PREVIOUS_EVENT_ID [SOURCE_ID], or units PROJECT PIN_EVENT_ID VALUE FROM TO",
         );
       }
+      case "environment": {
+        if (args.length !== 2 || args[0] !== "list")
+          throw new ServiceError("INVALID_REQUEST", "adept environment list PROJECT");
+        const { projectId } = await openProject(client, args[1]);
+        return await client.request("environment.list", { projectId });
+      }
       case "notebook": {
         if (!args.length) return await client.request("project.notebook");
         const [action, root, versionId, option, ...rest] = args;
@@ -854,7 +860,14 @@ async function runCommand(cmd: string, args: string[]) {
           rest.length &&
           rest.every(v => /^[1-9][0-9]*$/.test(v))
         ) {
+          const inventory = await client.request("environment.list", { projectId });
+          if (!inventory.trusted)
+            throw new ServiceError("UNAUTHORIZED", "Notebook execution requires a trusted project");
+          const profile = inventory.profiles.find(p => p.engine === option);
+          if (profile?.state !== "installed")
+            throw new ServiceError("INVALID_REQUEST", "Check adept environment list PROJECT");
           return await client.request("notebook.run", {
+            profileDigest: profile.profileDigest,
             projectId,
             versionId,
             engine: option,

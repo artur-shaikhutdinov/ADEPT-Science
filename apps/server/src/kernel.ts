@@ -1,7 +1,9 @@
 import path from "node:path";
 import fs from "node:fs";
 import { runLeanCells } from "../../../packages/execution/src/lean.ts";
-import { kernelProfile } from "../../../packages/execution/src/kernel-install.ts";
+import { fileDigest } from "../../../packages/execution/src/archives.ts";
+import { version as leanVersion } from "../../../packages/execution/src/lean-install.ts";
+import { kernelProfile, python } from "../../../packages/execution/src/kernel-install.ts";
 
 import { randomUUID } from "node:crypto";
 import { notebookVersionSchema, notebookLimit } from "../../../packages/contracts/src/index.ts";
@@ -13,6 +15,8 @@ import {
   ServiceError,
   type NotebookBatch,
   type NotebookRun,
+  type NotebookEnvironment,
+  appFile,
   batchSchema,
   kernelExitSchema,
 } from "../../../packages/contracts/src/index.ts";
@@ -124,6 +128,58 @@ export async function stopKernel(p: Project, deadline: number) {
   ]);
   job.detached = true;
 }
+function pythonPin(profile: ReturnType<typeof kernelProfile>) {
+  return digest(canonical([profile.python, profile.executableDigest, profile.environmentDigest, profile.lockDigest]));
+}
+function requireProfile(batch: NotebookBatch, pin: string) {
+  if (batch.profileDigest && batch.profileDigest !== pin)
+    throw new ServiceError("CONFIG_CONFLICT", "Kernel profile changed");
+}
+export async function environments(hostDir: string): Promise<NotebookEnvironment[]> {
+  const tools = path.join(hostDir, "toolchains");
+  return Promise.all(
+    (["python", "lean4"] as const).map(async (engine): Promise<NotebookEnvironment> => {
+      const version = engine === "python" ? python : leanVersion;
+      const info = { engine, version, packages: [] as string[] };
+      const dir = path.join(tools, (engine === "python" ? "ipykernel-" : "lean-") + version);
+      if (!fs.existsSync(dir)) return { ...info, state: "missing" };
+      try {
+        if (engine === "lean4") {
+          const executableDigest = (await fs.promises.readFile(path.join(dir, "lean.sha256"), "utf8")).trim();
+          if (
+            (await fileDigest(path.join(dir, "bin", process.platform === "win32" ? "lean.exe" : "lean"))) !==
+            executableDigest
+          )
+            throw Error();
+          return {
+            ...info,
+            state: "installed",
+            executableDigest,
+            profileDigest: digest(canonical([version, executableDigest])),
+          };
+        }
+        const profile = kernelProfile(hostDir);
+        if (
+          (await fileDigest(profile.exe)) !== profile.executableDigest ||
+          (await fileDigest(appFile("science/ipykernel.lock"))) !== profile.lockDigest
+        )
+          throw Error();
+        info.packages = (await fs.promises.readdir(profile.dependencies))
+          .filter(name => /^[a-z0-9_.+-]+\.dist-info$/i.test(name))
+          .map(name => name.slice(0, -10))
+          .sort();
+        return {
+          ...info,
+          state: "installed",
+          executableDigest: profile.executableDigest,
+          profileDigest: pythonPin(profile),
+        };
+      } catch {
+        return { ...info, state: "invalid" };
+      }
+    }),
+  );
+}
 export function startBatch(p: Project, hostDir: string, requestId: string, input: NotebookBatch) {
   p.assertHealthy();
   const batch = batchSchema.parse(input);
@@ -144,7 +200,7 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
   });
   let execute: (signal: AbortSignal) => ReturnType<typeof runPythonCells> | ReturnType<typeof runLeanCells>;
   if (batch.engine === "lean4") {
-    const version = "4.37.1",
+    const version = leanVersion,
       prefix = path.join(hostDir, "toolchains", "lean-" + version);
     if (Buffer.byteLength(sources.join("\n")) > 1024 * 1024)
       throw new ServiceError("INVALID_REQUEST", "Lean input exceeds 1 MiB");
@@ -154,13 +210,16 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
     } catch {
       throw new ServiceError("INVALID_REQUEST", "Lean 4.37.1 unavailable");
     }
+    requireProfile(batch, digest(canonical([version, executableSha256])));
     const runtime = { prefix, version, executableSha256 };
     execute = signal => runLeanCells(runtime, hostDir, sources, signal);
   } else
     try {
       const runtime = kernelProfile(hostDir);
+      requireProfile(batch, pythonPin(runtime));
       execute = signal => runPythonCells(hostDir, runtime, sources, signal);
-    } catch {
+    } catch (e) {
+      if (e instanceof ServiceError) throw e;
       throw new ServiceError("INVALID_REQUEST", "Missing or invalid ipykernel environment");
     }
   const runId = p.commit({ type: "NotebookBatchStarted", requestId, data: batch }).eventId;

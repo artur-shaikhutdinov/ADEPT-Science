@@ -1,4 +1,4 @@
-import type { NotebookRun } from "../../../../packages/contracts/src/browser.ts";
+import type { NotebookRun, NotebookEnvironment } from "../../../../packages/contracts/src/browser.ts";
 import React from "react";
 import type { Send } from "../lib/dispatcher.ts";
 import {
@@ -370,6 +370,8 @@ function NotebookBatch({
   onCapture: (saved: NotebookVersion) => void;
 }) {
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
+  const [inventory, inventoryOf] = React.useState<{ trusted: boolean; profiles: NotebookEnvironment[] }>();
+  const [generation, refresh] = React.useState(0);
   const [captured, setCaptured] = React.useState<NotebookVersion>();
   const [engine, setEngine] = React.useState<"python" | "lean4">("python");
   const [rows, setRows] = React.useState<NotebookRun[]>([]);
@@ -379,6 +381,23 @@ function NotebookBatch({
   const [error, fail] = React.useState(false);
   const send = React.useRef(rpc);
   send.current = rpc;
+  const profile = inventory?.profiles.find(p => p.engine === engine);
+  React.useEffect(() => {
+    let live = true;
+    inventoryOf(undefined);
+    void send.current("environment.list").then(
+      state => {
+        if (live) inventoryOf(state);
+      },
+      () => {
+        if (live) fail(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [generation]);
+
   const running = rows.find(r => r.outcome === "running");
   React.useEffect(() => {
     let live = true;
@@ -424,10 +443,17 @@ function NotebookBatch({
     };
   }, [selected, versionId]);
   async function run(batch: number[]) {
+    if (!inventory?.trusted || profile?.state !== "installed") return;
     wait(true);
     fail(false);
     try {
-      const item = await rpc("notebook.run", { versionId, engine, requestId: crypto.randomUUID(), positions: batch });
+      const item = await rpc("notebook.run", {
+        versionId,
+        engine,
+        profileDigest: profile.profileDigest,
+        requestId: crypto.randomUUID(),
+        positions: batch,
+      });
       setRows(old => [item, ...old]);
       setSelected(item.runId);
     } catch {
@@ -454,7 +480,33 @@ function NotebookBatch({
         </select>
       </label>
       <p>{t(engine === "lean4" ? "notebook.leanClean" : "notebook.clean")}</p>
-      <fieldset disabled={busy || !!running} style={{ border: 0, padding: 0, minWidth: 0 }}>
+      <button onClick={() => refresh(n => n + 1)}>{t("notebook.refresh")}</button>
+      {inventory && !inventory.trusted && <p role="status">{t("notebook.trust")}</p>}
+      {profile && (
+        <div style={{ overflowWrap: "anywhere" }}>
+          {profile.version} ·{" "}
+          {profile.state === "installed"
+            ? t("notebook.installed")
+            : profile.state === "missing"
+              ? t("notebook.missing")
+              : t("notebook.damaged")}
+          {profile.state === "installed" ? (
+            <details>
+              <summary>{t("notebook.profile")}</summary>
+              <p>SHA-256 · {profile.profileDigest}</p>
+              {profile.packages.join(", ")}
+            </details>
+          ) : (
+            <pre style={{ whiteSpace: "pre-wrap" }}>
+              {engine === "python" ? "adept notebook install-python" : "adept lean install"}
+            </pre>
+          )}
+        </div>
+      )}
+      <fieldset
+        disabled={busy || !!running || !inventory?.trusted || profile?.state !== "installed"}
+        style={{ border: 0, padding: 0, minWidth: 0 }}
+      >
         <button disabled={!positions.includes(current)} onClick={() => void run([current])}>
           {t("notebook.single")}
         </button>
