@@ -1,3 +1,5 @@
+import { useExperiment } from "../store/experiment.ts";
+import { useOpenProject } from "../hooks/useOpenProject.ts";
 import React from "react";
 import type {
   WorktreeInfo,
@@ -12,6 +14,8 @@ import { translate, type Locale } from "../i18n/index.ts";
 type Props = { project: string; dispatch: Dispatcher["dispatch"]; locale: Locale; refresh: () => void };
 
 export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
+  const { activeThreadId } = useOpenProject();
+  const experiment = useExperiment(project, activeThreadId);
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
   const [busy, setBusy] = React.useState(false);
   const [trees, setTrees] = React.useState<WorktreeInfo[]>([]);
@@ -27,6 +31,7 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
       send("worktree.remove", { requestId: crypto.randomUUID(), worktreeId: tree.worktreeId, snapshot: tree.snapshot }),
     );
     if (result) {
+      if (experiment.id === tree.worktreeId) experiment.select();
       setTrees(rows => rows.filter(r => r.worktreeId !== tree.worktreeId));
       if (diff?.worktreeId === tree.worktreeId) setDiff(undefined);
     }
@@ -137,6 +142,32 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
           .filter(tree => tree.status !== "removed")
           .map(tree => (
             <div key={tree.worktreeId}>
+              {tree.status === "created" && activeThreadId && (
+                <button
+                  aria-pressed={experiment.id === tree.worktreeId}
+                  onClick={() => experiment.select(experiment.id === tree.worktreeId ? undefined : tree.worktreeId)}
+                >
+                  {experiment.id === tree.worktreeId ? t("branches.primary") : t("branches.use")}
+                </button>
+              )}
+              {tree.status === "created" && (
+                <button
+                  onClick={() =>
+                    void request(async ({ send }) => {
+                      const { sessions } = await send("harness.session.list");
+                      for (const session of sessions)
+                        if (
+                          session.live &&
+                          session.worktreeId === tree.worktreeId &&
+                          session.threadId === activeThreadId
+                        )
+                          await send("harness.session.close", { sessionId: session.sessionId });
+                    })
+                  }
+                >
+                  {t("branches.closeSessions")}
+                </button>
+              )}
               <button disabled={tree.status !== "created"} onClick={() => void compare(tree.worktreeId)}>
                 {tree.status === "created" ? t("branches.compare") : tree.status} · {tree.worktreeId.slice(0, 8)}
               </button>

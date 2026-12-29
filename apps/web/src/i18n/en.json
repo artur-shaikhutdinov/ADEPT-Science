@@ -1,4 +1,8 @@
 {
+  "branches.active": "Experiment",
+  "branches.primary": "Return to primary workspace",
+  "branches.use": "Use in this thread",
+  "branches.closeSessions": "Close this thread’s idle agents",
   "graph.scopeConflict": "Scope conflict · {a} ↔ {b} · {range}",
   "graph.resolveScope": "Resolve conflict",
   "graph.compatibleScopes": "Keep both as compatible",

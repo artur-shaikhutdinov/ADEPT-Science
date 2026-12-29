@@ -344,7 +344,11 @@ export class HostServer {
       getKeychainRefsSafe: () => this.getKeychainRefsSafe(),
       allowTestDirective: options.allowTestDirective === true,
     });
-    const harness = harnessHandlers({ ...this.handlerHost, broadcastInbox: () => this.broadcastInbox() });
+    const harness = harnessHandlers({
+      ...this.handlerHost,
+      hostDir: this.hostDir,
+      broadcastInbox: () => this.broadcastInbox(),
+    });
     const profiles = profilesHandlers({
       ...this.handlerHost,
       profiles: this.profiles,

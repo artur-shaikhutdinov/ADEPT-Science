@@ -4,6 +4,7 @@ import type { InboxItem } from "../../../../packages/contracts/src/browser.ts";
 import { CenterStage } from "../components/CenterStage.tsx";
 import { SkillDialog } from "../components/SkillDialog.tsx";
 import type { Composer } from "../hooks/useComposer.ts";
+import { useExperiment } from "../store/experiment.ts";
 import { useOpenProject } from "../hooks/useOpenProject.ts";
 import type { Preferences } from "../hooks/usePreferences.ts";
 import { threadApprovals } from "../lib/approvals.ts";
@@ -36,6 +37,7 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
   const { agents, dispatch, navigation, needsYou, t } = commands;
   const { locale, agentLang, manuscriptLang } = preferences;
   const { activeProjectId, slice, activeThreadId, activeThread } = useOpenProject();
+  const experiment = useExperiment(activeProjectId, activeThreadId);
   const [skillProject, setSkillProject] = React.useState<string | null>(null);
   React.useEffect(() => setSkillProject(null), [activeProjectId]);
   const { projects, recent: recentProjects, sampleOpening } = useProjectList();
@@ -83,6 +85,7 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
     { ...commands, loadModels: agents.loadModels },
     {
       agent: {
+        worktreeId: experiment.id,
         profileId: composer.selectedHarness,
         model: composer.modelPin,
         permissionMode: composer.permissionMode,
@@ -110,6 +113,8 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
         <SkillDialog projectId={skillProject} locale={locale} dispatch={dispatch} close={() => setSkillProject(null)} />
       )}
       <CenterStage
+        worktreeId={experiment.id}
+        exitWorktree={() => experiment.select()}
         openSkills={() => setSkillProject(activeProjectId)}
         openImport={openImport}
         locale={locale}

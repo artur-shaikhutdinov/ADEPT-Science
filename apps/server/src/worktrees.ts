@@ -149,6 +149,31 @@ export function checkpoints(project: Project) {
 }
 export type WorktreeContext = { project: Project; root: string; hostDir: string; trusted: boolean };
 
+// Disallow removal while an agent is being started, including the interval
+// before its SessionStarted receipt becomes visible.
+const opening = new WeakMap<Project, Set<string>>();
+export async function inWorktree<T>(
+  ctx: WorktreeContext,
+  id: string,
+  launch: (target: { id: string; directory: string; validate: () => Promise<void> }) => Promise<T>,
+) {
+  const set = opening.get(ctx.project) ?? new Set<string>();
+  if (creating.has(ctx.project) || set.has(id)) conflict("Worktree is busy");
+  opening.set(ctx.project, set);
+  set.add(id);
+  try {
+    const { branch } = await managedDirectory(ctx, id);
+    return await launch({
+      id,
+      directory: branch,
+      validate: async () => {
+        if ((await managedDirectory(ctx, id)).branch !== branch) conflict("Changed worktree");
+      },
+    });
+  } finally {
+    set.delete(id);
+  }
+}
 async function managedDirectory(ctx: WorktreeContext, id: string) {
   if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
   ctx.project.assertHealthy();
@@ -475,6 +500,7 @@ export async function removeWorktree(ctx: WorktreeContext, target: WorktreeRemov
   }
   if (
     creating.has(project) ||
+    opening.get(project)?.has(data.worktreeId) ||
     checkpoints(project).some(c => c.worktreeId === data.worktreeId && c.status === "pending")
   )
     conflict("Worktree operation in progress");

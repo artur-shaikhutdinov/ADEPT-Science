@@ -37,8 +37,9 @@ export function makeSessionKey(
   profileId: string,
   modelPin: string,
   permissionMode: PermissionMode,
+  worktreeId?: string,
 ): string {
-  return `${projectId}::${threadId}::${profileId}::${modelPin.trim() || "default"}::${permissionMode}`;
+  return `${projectId}::${threadId}::${profileId}::${modelPin.trim() || "default"}${worktreeId ? "::worktree/" + worktreeId : ""}::${permissionMode}`;
 }
 
 /**

@@ -17,7 +17,7 @@ import type { GitSandboxProbeResult } from "../../../../packages/execution/src/i
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "../workspace.ts";
 import { unsubscribe, type ProjectHost, type RpcHandlers } from "./shared.ts";
 
-export type WorkspaceHost = ProjectHost<"root" | "trusted" | "terminals" | "terminalSubs" | "project"> & {
+export type WorkspaceHost = ProjectHost<"harness" | "root" | "trusted" | "terminals" | "terminalSubs" | "project"> & {
   gitSandboxProbe?: () => GitSandboxProbeResult;
   hostDir: string;
 };
@@ -40,8 +40,12 @@ export function workspaceHandlers(host: WorkspaceHost) {
         const { root, trusted } = host.requireProject(projectId);
         return previewWorktree(root, trusted, includeNew, excludeTracked);
       },
-      "worktree.remove": ({ projectId, requestId, ...target }) =>
-        removeWorktree({ ...host.requireProject(projectId), hostDir: host.hostDir }, target, requestId),
+      "worktree.remove": ({ projectId, requestId, ...target }) => {
+        const rt = host.requireProject(projectId);
+        if (rt.harness.usesWorktree(target.worktreeId))
+          throw new ServiceError("ATTEMPT_ACTIVE", "Close the worktree session first");
+        return removeWorktree({ ...rt, hostDir: host.hostDir }, target, requestId);
+      },
       "worktree.list": ({ projectId }) => Array.from(worktrees(host.requireProject(projectId).project).values()),
       "worktree.create": ({ projectId, requestId, ...selection }) => {
         const { root, trusted, project } = host.requireProject(projectId);

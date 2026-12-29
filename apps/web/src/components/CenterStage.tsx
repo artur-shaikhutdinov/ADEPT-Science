@@ -52,6 +52,8 @@ type Props = {
   projects: ProjectSummaryItem[];
   /** Host recents (FUN-03), most recently used first, including closed projects. */
   recentProjects: HostRecentProject[];
+  worktreeId?: string;
+  exitWorktree?: () => void;
   activeProjectId: string | null;
   harnesses: HarnessProfile[];
   probeMap: Record<string, HarnessProbeSummary>;
@@ -932,6 +934,14 @@ export function CenterStage(props: Props) {
         </div>
       )}
 
+      {props.worktreeId && (
+        <div className="science-toolbar">
+          <strong title={props.worktreeId}>
+            {t("branches.active")} · {props.worktreeId.slice(0, 8)}
+          </strong>
+          <button onClick={props.exitWorktree}>{t("branches.primary")}</button>
+        </div>
+      )}
       <ComposerIsland
         openSkills={props.activeProjectId ? props.openSkills : undefined}
         openImport={props.openImport}

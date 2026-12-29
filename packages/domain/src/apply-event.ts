@@ -697,6 +697,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
   } else if (e.type === "SessionStarted") {
     const sessionId = String(d.sessionId);
     state.sessions.set(sessionId, {
+      ...(typeof d.worktreeId === "string" ? { worktreeId: d.worktreeId } : {}),
       sessionId,
       profileId: String(d.profileId),
       provider: String(d.provider ?? d.profileId),

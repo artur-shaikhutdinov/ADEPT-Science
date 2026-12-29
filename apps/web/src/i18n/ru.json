@@ -1,4 +1,8 @@
 {
+  "branches.active": "Эксперимент",
+  "branches.primary": "Вернуться в основной проект",
+  "branches.use": "Использовать в этом треде",
+  "branches.closeSessions": "Завершить свободные сессии треда",
   "graph.scopeConflict": "Конфликт областей · {a} ↔ {b} · {range}",
   "graph.resolveScope": "Разрешить конфликт",
   "graph.compatibleScopes": "Сохранить обе связи как совместимые",

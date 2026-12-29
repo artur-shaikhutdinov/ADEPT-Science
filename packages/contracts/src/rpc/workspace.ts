@@ -51,7 +51,7 @@ export const workspaceMethods = {
   }),
   "worktree.remove": returns<WorktreeRemovalReceipt>()({
     params: worktreeRemovalSchema.extend({ projectId, requestId: z.uuid() }),
-    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+    errors: ["ATTEMPT_ACTIVE", "PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
   }),
   "worktree.list": returns<WorktreeInfo[]>()({
     params: z.strictObject({ projectId }),
