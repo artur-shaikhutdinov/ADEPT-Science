@@ -280,7 +280,12 @@ function manifestObjects(m: ResultManifest) {
 function collectEventHashes(e: EventRecord): string[] {
   const d = e.data;
   const hashes: string[] = [];
-  if (e.type === "WorktreeRequested") {
+  if (e.type === "WorktreeApplyRequested") {
+    for (const file of d.files as Array<{ primary: string | null; experiment: string | null }>) {
+      if (file.primary) hashes.push(file.primary);
+      if (file.experiment) hashes.push(file.experiment);
+    }
+  } else if (e.type === "WorktreeRequested") {
     hashes.push(String(d.snapshot), ...(d.objects as string[]));
   } else if (e.type === "TargetChanged" || e.type === "BindingTargetChanged") {
     hashes.push(String(d.target));

@@ -16,6 +16,8 @@ import {
   skillPinChangeSchema,
   unitSkillRunSchema,
   worktreeIntentSchema,
+  applyCheckpointSchema,
+  applyDecisionSchema,
   worktreeCompletionSchema,
   validatePermissionMode,
   verificationCheckSchema,
@@ -51,6 +53,37 @@ export function eventSchemaOf(state: ProjectState, { type, data }: Pick<Command,
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   switch (e.type) {
+    case "WorktreeApplyRequested": {
+      const parsed = applyCheckpointSchema.safeParse(d);
+      if (
+        !parsed.success ||
+        !state.events.some(
+          event =>
+            event.type === "WorktreeSettled" &&
+            event.data.worktreeId === d.worktreeId &&
+            event.data.status === "created",
+        )
+      )
+        throw new ServiceError("INVALID_REQUEST", "Invalid worktree checkpoint");
+      break;
+    }
+    case "WorktreeApplyDecided": {
+      const parsed = applyDecisionSchema.safeParse(d);
+      const prior = state.events.findLast(
+        event =>
+          event.eventId === d.checkpointId ||
+          (event.type === "WorktreeApplyDecided" && event.data.checkpointId === d.checkpointId),
+      );
+      if (
+        !parsed.success ||
+        !(
+          prior?.type === "WorktreeApplyRequested" ||
+          (prior?.type === "WorktreeApplyDecided" && prior.data.status === "applied" && d.status === "restored")
+        )
+      )
+        throw new ServiceError("INVALID_REQUEST", "Invalid worktree decision");
+      break;
+    }
     case "WorktreeRequested": {
       const parsed = worktreeIntentSchema.safeParse(d);
       if (

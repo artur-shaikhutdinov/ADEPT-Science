@@ -24,6 +24,33 @@ export const worktreePreviewSchema = z.strictObject({
 });
 export type WorktreePreview = z.infer<typeof worktreePreviewSchema> & { reviewDigest: string };
 export const experimentSnapshotSchema = worktreePreviewSchema.pick({ head: true, changes: true });
+export const applySelectionSchema = z.strictObject({
+  worktreeId: z.uuid(),
+  reviewDigest: sha256Schema,
+  paths: z
+    .array(worktreeFileName)
+    .min(1)
+    .max(512)
+    .refine(paths => new Set(paths).size === paths.length),
+});
+export const checkpointEntrySchema = z.strictObject({
+  path: worktreeFileName,
+  primary: sha256Schema.nullable(),
+  experiment: sha256Schema.nullable(),
+  primaryExecutable: z.boolean(),
+  experimentExecutable: z.boolean(),
+});
+export const applyCheckpointSchema = applySelectionSchema
+  .extend({
+    head: worktreePreviewSchema.shape.head,
+    indexDigest: sha256Schema,
+    files: z.array(checkpointEntrySchema).min(1).max(512),
+  })
+  .refine(x => x.paths.length === x.files.length && x.files.every((f, i) => f.path === x.paths[i]));
+export type ApplyCheckpoint = z.infer<typeof applyCheckpointSchema>;
+export type ApplySelection = z.infer<typeof applySelectionSchema>;
+export const applyDecisionSchema = z.strictObject({ checkpointId: z.uuid(), status: z.enum(["applied", "restored"]) });
+export type ApplyReceipt = z.infer<typeof applyDecisionSchema> & { eventId: string };
 export type WorktreeDiff = {
   worktreeId: string;
   snapshot: string;

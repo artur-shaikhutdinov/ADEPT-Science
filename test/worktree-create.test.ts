@@ -6,7 +6,7 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { Project } from "../packages/storage/src/index.ts";
 import { moveSnapshot } from "../apps/server/src/data.ts";
-import { diffWorktree } from "../apps/server/src/worktrees.ts";
+import { diffWorktree, applyWorktree, restoreCheckpoint } from "../apps/server/src/worktrees.ts";
 import { previewWorktree, createWorktree, worktrees } from "../apps/server/src/worktrees.ts";
 
 test("two controlled worktrees share a reviewed snapshot and preserve the author's index", async t => {
@@ -89,6 +89,29 @@ test("two controlled worktrees share a reviewed snapshot and preserve the author
       ],
     );
     assert.deepEqual((await diffWorktree(ctx, second.worktreeId)).files, []);
+    const selectionForApply = {
+      worktreeId: first.worktreeId,
+      reviewDigest: (await inspect()).reviewDigest,
+      paths: ["analysis.py", "model.py"],
+    };
+    await assert.rejects(applyWorktree(ctx, selectionForApply, "conflict"), /Unresolved/);
+    assert.ok(!fs.existsSync(path.join(root, "analysis.py")));
+    put("model.py", "author");
+    await assert.rejects(applyWorktree(ctx, selectionForApply, "outdated"), /comparison changed/);
+    selectionForApply.reviewDigest = (await inspect()).reviewDigest;
+    const applied = await applyWorktree(ctx, selectionForApply, "apply");
+    assert.deepEqual(await applyWorktree(ctx, selectionForApply, "apply"), applied);
+    assert.equal(fs.readFileSync(path.join(root, "analysis.py"), "utf8"), "new");
+    assert.equal(fs.readFileSync(path.join(root, "model.py"), "utf8"), "experiment");
+    put("model.py", "later edit");
+    await assert.rejects(restoreCheckpoint(ctx, applied.checkpointId, "blocked"), /External edit/);
+    assert.ok(fs.existsSync(path.join(root, "analysis.py")));
+    put("model.py", "experiment");
+    const restoredReceipt = await restoreCheckpoint(ctx, applied.checkpointId, "restore");
+    assert.deepEqual(await restoreCheckpoint(ctx, applied.checkpointId, "restore"), restoredReceipt);
+    assert.ok(!fs.existsSync(path.join(root, "analysis.py")));
+    assert.equal(fs.readFileSync(path.join(root, "model.py"), "utf8"), "author");
+    assert.deepEqual(index(), before);
     p.verify();
     const exported = path.join(tmp, "transfer");
     const restored = path.join(tmp, "restored");

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { applySelectionSchema, type ApplyReceipt } from "../worktrees.ts";
 import type { WorktreeDiff } from "../worktrees.ts";
 import { worktreeSelection, createWorktreeSchema, type WorktreeInfo, type WorktreePreview } from "../worktrees.ts";
 import { unitSkillInputSchema, type UnitSkillReceipt } from "../skills.ts";
@@ -18,6 +19,18 @@ import { returns, optional, text, requiredText, numeric, projectId, unsubscribe 
 const terminalId = z.string({ error: "terminalId is required" });
 
 export const workspaceMethods = {
+  "worktree.apply": returns<ApplyReceipt>()({
+    params: applySelectionSchema.extend({ projectId, requestId: requiredText("requestId").pipe(z.string().max(160)) }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
+  "worktree.restore": returns<ApplyReceipt>()({
+    params: z.strictObject({
+      projectId,
+      requestId: requiredText("requestId").pipe(z.string().max(160)),
+      checkpointId: z.uuid(),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
   "worktree.diff": returns<WorktreeDiff>()({
     params: z.strictObject({ projectId, worktreeId: z.uuid() }),
     errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT"],

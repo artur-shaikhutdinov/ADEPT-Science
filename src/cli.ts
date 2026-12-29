@@ -671,6 +671,25 @@ async function runCommand(cmd: string, args: string[]) {
       }
       case "worktree": {
         const [action, root, ...options] = args;
+        if (action === "apply" && root && options.length >= 3) {
+          const { projectId } = await openProject(client, root);
+          const [worktreeId, reviewDigest, ...paths] = options;
+          return await client.request("worktree.apply", {
+            projectId,
+            requestId: randomUUID(),
+            worktreeId,
+            reviewDigest,
+            paths,
+          });
+        }
+        if (action === "restore" && root && options.length === 1) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("worktree.restore", {
+            projectId,
+            requestId: randomUUID(),
+            checkpointId: options[0],
+          });
+        }
         if (action === "diff" && root && options.length === 1) {
           const { projectId } = await openProject(client, root);
           return await client.request("worktree.diff", { projectId, worktreeId: options[0] });

@@ -1,8 +1,13 @@
 import path from "node:path";
-import { lstat, realpath, mkdir, unlink, chmod } from "node:fs/promises";
+import { lstat, realpath, mkdir, unlink, chmod, rename, link } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import {
   worktreeIntentSchema,
+  applyCheckpointSchema,
+  applyDecisionSchema,
+  type ApplySelection,
+  type ApplyCheckpoint,
+  type ApplyReceipt,
   worktreeCompletionSchema,
   experimentSnapshotSchema,
   type WorktreeDiff,
@@ -196,6 +201,160 @@ export async function diffWorktree(ctx: WorktreeContext, id: string): Promise<Wo
   };
   return { ...report, reviewDigest: digest(canonical(report)) };
 }
+// Stage verified bytes beside the destination. A new path must still be absent at publication.
+async function replaceFile(project: Project, root: string, file: ApplyCheckpoint["files"][number], undo: boolean) {
+  const expected = undo
+    ? { digest: file.experiment, executable: file.experimentExecutable }
+    : { digest: file.primary, executable: file.primaryExecutable };
+  const next = undo
+    ? { digest: file.primary, executable: file.primaryExecutable }
+    : { digest: file.experiment, executable: file.experimentExecutable };
+  const dest = path.join(root, file.path);
+  const tmp = path.join(path.dirname(dest), ".adept-" + randomUUID() + ".tmp");
+  const verify = async () => {
+    if (!equal(await fingerprint(root, file.path), expected)) conflict("External edit: " + file.path);
+  };
+  await verify();
+  if (!next.digest) {
+    await unlink(dest);
+    return;
+  }
+  await mkdir(path.dirname(dest), { recursive: true });
+  await verify();
+  project.copyObject(next.digest, tmp);
+  try {
+    if ((await hash(tmp)) !== next.digest) conflict("Invalid checkpoint content");
+    if (process.platform !== "win32") await chmod(tmp, next.executable ? 0o755 : 0o644);
+    await verify();
+    if (expected.digest) await rename(tmp, dest);
+    else await link(tmp, dest);
+  } finally {
+    await unlink(tmp).catch(e => {
+      if (e.code !== "ENOENT") throw e;
+    });
+  }
+}
+
+function receipt(
+  project: Project,
+  checkpointId: string,
+  status: "applied" | "restored",
+  requestId: string,
+): ApplyReceipt {
+  const { eventId } = project.commit({ type: "WorktreeApplyDecided", requestId, data: { checkpointId, status } });
+  return { eventId, checkpointId, status };
+}
+
+async function inspectCheckpoint(ctx: WorktreeContext, checkpointId: string) {
+  const intent = ctx.project.events.find(e => e.eventId === checkpointId && e.type === "WorktreeApplyRequested");
+  if (!intent) conflict("Missing worktree checkpoint");
+  const data = applyCheckpointSchema.parse(intent.data);
+  const { primary } = await managedDirectory(ctx, data.worktreeId);
+  const state = await observe(await createAsyncGitRunner(primary, { sandbox: "off" }));
+  if (data.head !== state.head || data.indexDigest !== state.indexDigest) conflict("HEAD or index has changed");
+  const applied = [];
+  for (const file of data.files) {
+    const now = await fingerprint(primary, file.path);
+    if (equal(now, { digest: file.experiment, executable: file.experimentExecutable })) applied.push(file);
+    else if (!equal(now, { digest: file.primary, executable: file.primaryExecutable }))
+      conflict("External edit: " + file.path);
+  }
+  return { data, applied, primary };
+}
+
+export async function restoreCheckpoint(ctx: WorktreeContext, checkpointId: string, requestId: string) {
+  const { project } = ctx;
+  if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
+  if (project.hasRequest(requestId)) return receipt(project, checkpointId, "restored", requestId);
+  if (creating.has(project)) conflict("Worktree operation in progress");
+  creating.add(project);
+  try {
+    if (
+      project.events.some(
+        e => e.type === "WorktreeApplyDecided" && e.data.checkpointId === checkpointId && e.data.status === "restored",
+      )
+    )
+      conflict("Already restored");
+    const { applied, primary } = await inspectCheckpoint(ctx, checkpointId);
+    for (const file of applied) await replaceFile(project, primary, file, true);
+    if ((await inspectCheckpoint(ctx, checkpointId)).applied.length) conflict("Restore incomplete");
+    return receipt(project, checkpointId, "restored", requestId);
+  } finally {
+    creating.delete(project);
+  }
+}
+
+export async function applyWorktree(
+  ctx: WorktreeContext,
+  selection: ApplySelection,
+  requestId: string,
+): Promise<ApplyReceipt> {
+  const { project } = ctx;
+  if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
+  if (creating.has(project)) conflict("Worktree operation in progress");
+  creating.add(project);
+  try {
+    const prior = project.events.find(e => e.requestId === requestId);
+    if (prior) {
+      const { worktreeId, reviewDigest, paths } = prior.data;
+      if (
+        prior.type !== "WorktreeApplyRequested" ||
+        canonical({ worktreeId, reviewDigest, paths }) !== canonical(selection)
+      )
+        throw new ServiceError("REQUEST_ID_REUSED", "Different worktree operation");
+      const settled = project.events.find(
+        e => e.type === "WorktreeApplyDecided" && e.data.checkpointId === prior.eventId,
+      );
+      if (settled) return { ...applyDecisionSchema.parse(settled.data), eventId: settled.eventId };
+      const { data, applied } = await inspectCheckpoint(ctx, prior.eventId);
+      if (applied.length !== data.files.length) conflict("Interrupted apply. Review checkpoint " + prior.eventId);
+      return receipt(project, prior.eventId, "applied", randomUUID());
+    }
+    const { primary, branch, info } = await managedDirectory(ctx, selection.worktreeId);
+    const review = async () => {
+      const diff = await diffWorktree(ctx, selection.worktreeId);
+      if (diff.reviewDigest !== selection.reviewDigest) conflict("Worktree comparison changed");
+      return diff;
+    };
+    const diff = await review();
+    const files = selection.paths.map(name => {
+      const entry = diff.files.find(f => f.path === name);
+      if (!entry || entry.state !== "ready") conflict("Unresolved worktree change: " + name);
+      const { path, primary, experiment, primaryExecutable, experimentExecutable } = entry;
+      return { path, primary, experiment, primaryExecutable, experimentExecutable };
+    });
+    const data = applyCheckpointSchema.parse({ ...selection, head: info.head, indexDigest: diff.primaryIndex, files });
+    for (const file of files) {
+      for (const [dir, expected] of [
+        [primary, file.primary],
+        [branch, file.experiment],
+      ] as const) {
+        if (!expected) continue;
+        const source = await regular(dir, file.path);
+        if (!source) conflict("Missing worktree source");
+        await publish(project, source.path, true, h => {
+          if (h !== expected) conflict("Changed worktree file");
+        });
+      }
+    }
+    await review();
+    const checkpoint = project.commit({ type: "WorktreeApplyRequested", requestId, data });
+    try {
+      for (const file of files) await replaceFile(project, primary, file, false);
+      if ((await inspectCheckpoint(ctx, checkpoint.eventId)).applied.length !== files.length)
+        conflict("Incomplete apply");
+    } catch (error) {
+      throw new ServiceError("CONFIG_CONFLICT", "Inspect checkpoint " + checkpoint.eventId, {
+        checkpointId: checkpoint.eventId,
+        reason: error instanceof ServiceError ? error.message : "Write failed",
+      });
+    }
+    return receipt(project, checkpoint.eventId, "applied", randomUUID());
+  } finally {
+    creating.delete(project);
+  }
+}
+
 export async function createWorktree(
   project: Project,
   root: string,
