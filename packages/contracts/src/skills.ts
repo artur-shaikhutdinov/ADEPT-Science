@@ -54,7 +54,40 @@ export const unitSkillRunSchema = z.strictObject({
 export type UnitSkillRun = z.infer<typeof unitSkillRunSchema>;
 export type UnitSkillReceipt = UnitSkillRun & { eventId: string; seq: number };
 export type SkillRevision = SkillPin & {
+  libraryAllowsCopy?: boolean;
   manifest: SkillManifest;
   files: { path: string; digest: string; size: number }[];
 };
 export type SkillCatalog = { skills: SkillRevision[]; issues: { name: string; reason: string }[] };
+export const skillPolicyChangeSchema = z.strictObject({
+  skillId: skillIdSchema,
+  expectedEventId: z.uuid().nullable(),
+  priority: z
+    .array(skillPinChangeSchema.shape.pin.shape.sourceId)
+    .max(19)
+    .refine(x => new Set(x).size === x.length),
+  mandatoryPinEventId: z.uuid().nullable(),
+  allowCopy: z.boolean(),
+});
+export type SkillPolicyChange = z.infer<typeof skillPolicyChangeSchema>;
+export type RecordedSkillPolicy = Omit<SkillPolicyChange, "expectedEventId"> & { eventId: string };
+export const skillCopySchema = z.strictObject({
+  pinEventId: z.uuid(),
+  policyEventId: z.uuid(),
+  consent: skillPinChangeSchema.shape.pin,
+});
+export type SkillCopy = z.infer<typeof skillCopySchema>;
+export const skillCopyEventSchema = skillCopySchema.extend({
+  files: z
+    .array(
+      z.strictObject({
+        path: z.string().min(1).max(240),
+        digest: sha256Schema,
+        size: z.number().int().nonnegative().max(2097152),
+      }),
+    )
+    .min(2)
+    .max(2048),
+});
+export type SkillCopyReceipt = { pinEventId: string; eventId: string; fileCount: number; bytes: number };
+export type SkillPolicies = { policies: RecordedSkillPolicy[]; copies: SkillCopyReceipt[] };

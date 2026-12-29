@@ -10,9 +10,9 @@ import {
   applyWorktree,
   restoreCheckpoint,
 } from "../worktrees.ts";
-import { skillCatalog, pinProjectSkill } from "../skills.ts";
-import { currentSkillPins } from "../../../../packages/domain/src/skill-selection.ts";
-import type { TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
+import { copyProjectSkill, skillCatalog, pinProjectSkill } from "../skills.ts";
+import { currentSkillPolicies, currentSkillPins } from "../../../../packages/domain/src/skill-selection.ts";
+import { ServiceError, type TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
 import type { GitSandboxProbeResult } from "../../../../packages/execution/src/index.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "../workspace.ts";
 import { unsubscribe, type ProjectHost, type RpcHandlers } from "./shared.ts";
@@ -50,6 +50,17 @@ export function workspaceHandlers(host: WorkspaceHost) {
       "skill.list": ({ projectId }) => {
         const { root, project } = host.requireProject(projectId);
         return skillCatalog(root, { hostDir: host.hostDir, projectId: project.projectId });
+      },
+      "skill.policies": ({ projectId }) => currentSkillPolicies(host.requireProject(projectId).project.events),
+      "skill.policy": ({ projectId, requestId, ...data }) => {
+        const { project } = host.requireProject(projectId);
+        project.commit({ type: "SkillPolicyChanged", requestId, data });
+        return currentSkillPolicies(project.events);
+      },
+      "skill.copy": ({ projectId, requestId, ...change }) => {
+        const { project, root, trusted } = host.requireProject(projectId);
+        if (!trusted) throw new ServiceError("UNAUTHORIZED", "Only trusted projects may receive a method copy");
+        return copyProjectSkill(project, root, host.hostDir, requestId, change);
       },
       "skill.pins": ({ projectId }) =>
         Array.from(currentSkillPins(host.requireProject(projectId).project.events).values()),

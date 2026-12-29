@@ -1,3 +1,4 @@
+import { skillCopySchema, skillPolicyChangeSchema, type SkillPolicies, type SkillCopyReceipt } from "../skills.ts";
 import { z } from "zod";
 import { worktreeRemovalSchema, type WorktreeRemovalReceipt } from "../worktrees.ts";
 import type { WorktreeCheckpoint } from "../worktrees.ts";
@@ -55,6 +56,15 @@ export const workspaceMethods = {
   "worktree.list": returns<WorktreeInfo[]>()({
     params: z.strictObject({ projectId }),
     errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "skill.policies": returns<SkillPolicies>()({ params: z.strictObject({ projectId }), errors: ["PROJECT_NOT_OPEN"] }),
+  "skill.policy": returns<SkillPolicies>()({
+    params: skillPolicyChangeSchema.extend({ projectId, requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
+  "skill.copy": returns<SkillCopyReceipt>()({
+    params: skillCopySchema.extend({ projectId, requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
   }),
   "skill.pins": returns<RecordedSkillPin[]>()({
     params: z.strictObject({ projectId }),

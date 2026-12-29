@@ -55,6 +55,8 @@ const LEAVES_APPROVALS: ReadonlySet<string> = new Set([
   "WorktreeSettled",
   "LeanFileChecked",
   "UnitSkillChecked",
+  "SkillPolicyChanged",
+  "SkillCopied",
   "SkillPinned",
   "DatasetRegistered",
   "DatasetRevisionAdded",

@@ -12,12 +12,20 @@ import {
   type UnitSkillReceipt,
   type UnitsCheckResult,
   ServiceError,
+  type SkillCopy,
   type SkillPinChange,
   type SkillCatalog,
   type SkillRevision,
 } from "../../../packages/contracts/src/index.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
-import { currentSkillPins, recordedSkillPin, sameRevision } from "../../../packages/domain/src/skill-selection.ts";
+import {
+  copyReceipt,
+  currentSkillPolicies,
+  allowSkillCopy,
+  currentSkillPins,
+  recordedSkillPin,
+  sameRevision,
+} from "../../../packages/domain/src/skill-selection.ts";
 
 // A fixed operation of the existing science worker. No project-provided code runs here.
 const manifest = skillManifestSchema.parse({
@@ -31,13 +39,14 @@ const manifest = skillManifestSchema.parse({
   permissions: ["run-python"],
   distribution: "copy-permitted",
 });
-const files = [
+const builtinSources = [
   { path: "manifest.json", body: canonical(manifest) },
   {
     path: "SKILL.md",
     body: "Check dimensional compatibility and convert a scalar using science.units.check in convert mode.",
   },
-].map(({ path, body }) => ({ path, digest: digest(body), size: Buffer.byteLength(body) }));
+];
+const files = builtinSources.map(({ path, body }) => ({ path, digest: digest(body), size: Buffer.byteLength(body) }));
 export const unitSkill: SkillRevision = {
   sourceId: "builtin",
   skillId: manifest.skillId,
@@ -48,10 +57,12 @@ export const unitSkill: SkillRevision = {
 };
 
 const connections = z.strictObject({
+  allowPersonalCopy: z.boolean().default(false),
   groups: z
     .array(
       z.strictObject({
         id: skillIdSchema,
+        allowCopy: z.boolean().default(false),
         projects: z.array(z.string().min(1).max(256)).max(256),
       }),
     )
@@ -65,9 +76,9 @@ export async function skillCatalog(root: string, local?: { hostDir: string; proj
   if (!local) return catalog;
   const budget = { bytes: MAX_LIBRARY, entries: MAX_ENTRIES };
   const base = path.join(await realpath(local.hostDir), "skills");
-  async function include(sourceId: string, dir: string, optional = false) {
+  async function include(sourceId: string, dir: string, optional = false, allowCopy = false) {
     const other = await scanLibrary(dir, budget, optional);
-    for (const skill of other.skills) catalog.skills.push({ ...skill, sourceId });
+    for (const skill of other.skills) catalog.skills.push({ ...skill, sourceId, libraryAllowsCopy: allowCopy });
     for (const issue of other.issues) catalog.issues.push({ ...issue, name: sourceId + "/" + issue.name });
   }
   try {
@@ -82,11 +93,14 @@ export async function skillCatalog(root: string, local?: { hostDir: string; proj
     const parsed = connections.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
     if (new Set(parsed.groups.map(g => g.id)).size !== parsed.groups.length)
       throw new InvalidSkill("DUPLICATE_LIBRARY");
+    if (parsed.allowPersonalCopy)
+      for (const s of catalog.skills) if (s.sourceId === "personal") s.libraryAllowsCopy = true;
     const selected = parsed.groups.filter(g => g.projects.includes(local.projectId));
     if (selected.length) {
       const groups = path.join(base, "groups");
       await checkDirectory(groups);
-      for (const group of selected) await include("group:" + group.id, path.join(groups, group.id));
+      for (const group of selected)
+        await include("group:" + group.id, path.join(groups, group.id), false, group.allowCopy);
     }
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") catalog.issues.push({ name: "connections", reason: reason(e) });
@@ -206,6 +220,7 @@ async function inspect(
   dir: string,
   skillId: string,
   budget: { bytes: number; entries: number },
+  capture?: Map<string, Buffer>,
 ): Promise<SkillRevision> {
   const files: SkillRevision["files"] = [];
   let manifestBytes: Buffer | undefined;
@@ -233,6 +248,7 @@ async function inspect(
         continue;
       }
       const bytes = await readResource(target, budget);
+      capture?.set(logical, bytes);
       if (logical === "manifest.json") manifestBytes = bytes;
       files.push({ path: logical, digest: digest(bytes), size: bytes.length });
     }
@@ -298,4 +314,78 @@ async function scanLibrary(
   } catch (e) {
     return { skills: [], issues: [{ name: "skills", reason: reason(e) }] };
   }
+}
+
+// A pin alone never exports a private library. Read only the exact reviewed tree into memory
+// before publishing any of its bytes. Imported snapshots are inert CAS objects.
+export async function copyProjectSkill(
+  project: Project,
+  root: string,
+  hostDir: string,
+  requestId: string,
+  change: SkillCopy,
+) {
+  project.assertHealthy();
+  const prior = project.events.find(e => e.requestId === requestId);
+  if (prior) {
+    const { pinEventId, policyEventId, consent } = prior.data;
+    if (prior.type !== "SkillCopied" || canonical({ pinEventId, policyEventId, consent }) !== canonical(change))
+      throw new ServiceError("REQUEST_ID_REUSED", "Different method copy");
+    return copyReceipt(prior);
+  }
+  const { consent } = change;
+  const available = async () => {
+    const catalog = await skillCatalog(root, { hostDir, projectId: project.projectId });
+    const selected = catalog.skills.find(s => sameRevision(s, consent));
+    if (
+      !selected ||
+      selected.libraryAllowsCopy === false ||
+      !allowSkillCopy(selected, { priority: [], allowCopy: true }, consent)
+    )
+      throw new ServiceError("CONFIG_CONFLICT", "Library or method does not permit copying");
+    return selected;
+  };
+  const check = () => {
+    const pinned = currentSkillPins(project.events).get(consent.skillId);
+    const { policies, copies } = currentSkillPolicies(project.events);
+    const rule = policies.find(p => p.skillId === consent.skillId);
+    if (
+      !pinned ||
+      pinned.eventId !== change.pinEventId ||
+      !sameRevision(pinned.pin, consent) ||
+      !rule?.allowCopy ||
+      rule.eventId !== change.policyEventId ||
+      copies.some(c => c.pinEventId === pinned.eventId)
+    )
+      throw new ServiceError("CONFIG_CONFLICT", "Review current pin and distribution policy");
+  };
+  check();
+  const selected = await available();
+  const capture = new Map<string, Buffer>();
+  if (consent.sourceId === "builtin") {
+    for (const f of builtinSources) capture.set(f.path, Buffer.from(f.body));
+  } else {
+    const base = path.join(await realpath(hostDir), "skills");
+    const folder =
+      consent.sourceId === "project"
+        ? path.join(await realpath(root), ".adept", "skills")
+        : consent.sourceId === "personal"
+          ? path.join(base, "personal")
+          : path.join(base, "groups", consent.sourceId.slice(6));
+    const snapshot = await inspect(
+      path.join(folder, consent.skillId),
+      consent.skillId,
+      { bytes: MAX_LIBRARY, entries: MAX_ENTRIES },
+      capture,
+    );
+    if (snapshot.digest !== selected.digest) throw new ServiceError("CONFIG_CONFLICT", "Method changed");
+  }
+  await available();
+  check();
+  for (const f of selected.files) {
+    const content = capture.get(f.path);
+    if (!content || digest(content) !== f.digest) throw new ServiceError("CONFIG_CONFLICT", "Method content changed");
+  }
+  for (const bytes of capture.values()) project.put(bytes);
+  return copyReceipt(project.commit({ type: "SkillCopied", requestId, data: { ...change, files: selected.files } }));
 }

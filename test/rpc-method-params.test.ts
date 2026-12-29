@@ -1306,6 +1306,15 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
   ],
   "workspace.git.status": onlyProjectRows,
   "skill.list": onlyProjectRows,
+  "skill.policies": onlyProjectRows,
+  "skill.policy": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing policy", { projectId }, /string|uuid/i],
+  ],
+  "skill.copy": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing pin", { projectId }, /string|uuid/i],
+  ],
   "skill.pins": onlyProjectRows,
   "worktree.preview": onlyProjectRows,
   "worktree.checkpoints": onlyProjectRows,

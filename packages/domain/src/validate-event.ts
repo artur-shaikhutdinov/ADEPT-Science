@@ -15,6 +15,10 @@ import {
   reproducibilityVerificationSchema,
   resultManifestV2Schema,
   ServiceError,
+  canonical,
+  digest,
+  skillCopyEventSchema,
+  skillPolicyChangeSchema,
   skillPinChangeSchema,
   unitSkillRunSchema,
   worktreeIntentSchema,
@@ -141,10 +145,49 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
         throw new ServiceError("CONFIG_CONFLICT", "The reviewed method has changed.");
       break;
     }
+    case "SkillPolicyChanged": {
+      const change = skillPolicyChangeSchema.safeParse(d);
+      if (!change.success) throw new ServiceError("INVALID_REQUEST", "Invalid method policy");
+      const { skillId, expectedEventId, mandatoryPinEventId } = change.data;
+      const prior = state.events.findLast(
+        event => event.type === "SkillPolicyChanged" && event.data.skillId === skillId,
+      );
+      const pinned = state.events.findLast(
+        event => event.type === "SkillPinned" && recordedSkillPin(event).pin.skillId === skillId,
+      );
+      if (
+        (prior?.eventId ?? null) !== expectedEventId ||
+        (mandatoryPinEventId && pinned?.eventId !== mandatoryPinEventId)
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "Review the current method policy");
+      break;
+    }
+    case "SkillCopied": {
+      const copy = skillCopyEventSchema.safeParse(d);
+      if (!copy.success) throw new ServiceError("INVALID_REQUEST", "Invalid method copy");
+      const { consent, pinEventId, policyEventId, files } = copy.data;
+      const policy = state.events.findLast(e => e.type === "SkillPolicyChanged" && e.data.skillId === consent.skillId);
+      const pinned = state.events.findLast(
+        e => e.type === "SkillPinned" && recordedSkillPin(e).pin.skillId === consent.skillId,
+      );
+      if (
+        policy?.eventId !== policyEventId ||
+        !policy.data.allowCopy ||
+        pinned?.eventId !== pinEventId ||
+        !sameRevision(recordedSkillPin(pinned).pin, consent) ||
+        digest(canonical(files)) !== consent.digest ||
+        state.events.some(e => e.type === "SkillCopied" && e.data.pinEventId === pinEventId)
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "Copy request no longer matches the selected method");
+      break;
+    }
     case "SkillPinned": {
       const change = skillPinChangeSchema.safeParse(d);
       if (!change.success) throw new ServiceError("INVALID_REQUEST", "Invalid skill pin");
       const { pin, expectedEventId } = change.data;
+      const policy = state.events.findLast(e => e.type === "SkillPolicyChanged" && e.data.skillId === pin.skillId);
+      if (policy?.data.mandatoryPinEventId)
+        throw new ServiceError("CONFIG_CONFLICT", "The current method is mandatory");
       const prior = state.events.findLast(
         event => event.type === "SkillPinned" && recordedSkillPin(event).pin.skillId === pin.skillId,
       );

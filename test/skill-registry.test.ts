@@ -242,3 +242,75 @@ test("malformed skills, links and oversized files cannot hide a valid skill", as
     ["SIZE_LIMIT", "UNSAFE_FILE", "UNSAFE_DIRECTORY", "INVALID_MANIFEST", "ID_MISMATCH"],
   );
 });
+
+test("distribution requires library permission, an exact pin and project policy, and survives transfer", async t => {
+  const { root, create } = example(t);
+  const { copyProjectSkill, skillCatalog } = await import("../apps/server/src/skills.ts");
+  const { currentSkillPolicies } = await import("../packages/domain/src/skill-selection.ts");
+  const project = new Project(root);
+  const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-methods-"));
+  t.after(() => fs.rmSync(hostDir, { recursive: true, force: true, maxRetries: 5 }));
+  try {
+    const source = create("units", { distribution: "copy-permitted" });
+    const copy = path.join(hostDir, "skills", "personal", "units");
+    fs.cpSync(source, copy, { recursive: true });
+    const catalog = await skillCatalog(root, { hostDir, projectId: project.projectId });
+    const { sourceId, skillId, version, digest, files } = catalog.skills.find(s => s.sourceId === "personal")!;
+    const pin = { sourceId, skillId, version, digest };
+    const { eventId: pinEventId } = await pinProjectSkill(
+      project,
+      root,
+      "pin",
+      { pin, expectedEventId: null },
+      hostDir,
+    );
+    const data = {
+      skillId,
+      priority: ["personal", "project"],
+      allowCopy: true,
+      mandatoryPinEventId: pinEventId,
+      expectedEventId: null,
+    };
+    const { eventId: policyEventId } = project.commit({ type: "SkillPolicyChanged", requestId: "lock", data });
+    assert.throws(() => project.commit({ type: "SkillPolicyChanged", requestId: "stale", data }), /policy/);
+    await assert.rejects(
+      pinProjectSkill(
+        project,
+        root,
+        "replace",
+        { pin: { ...pin, sourceId: "project" }, expectedEventId: pinEventId },
+        hostDir,
+      ),
+      /mandatory/,
+    );
+    const request = { pinEventId, policyEventId, consent: pin };
+    const run = () => copyProjectSkill(project, root, hostDir, "copy", request);
+    await assert.rejects(run(), /permit/);
+    fs.writeFileSync(
+      path.join(hostDir, "skills", "connections.json"),
+      JSON.stringify({ groups: [], allowPersonalCopy: true }),
+    );
+    fs.writeFileSync(path.join(copy, "SKILL.md"), "changed");
+    await assert.rejects(run(), /permit/);
+    fs.writeFileSync(path.join(copy, "SKILL.md"), "instructions");
+    const receipt = await run();
+    assert.equal(receipt.fileCount, 2);
+    fs.unlinkSync(path.join(copy, "SKILL.md"));
+    assert.deepEqual(await run(), receipt);
+    const archive = path.join(hostDir, "archive.json");
+    project.archive(archive);
+    const dest = path.join(hostDir, "restored");
+    Project.restore(archive, dest);
+    const restored = new Project(dest);
+    try {
+      assert.ok(restored.verify().ok);
+      assert.deepEqual(currentSkillPolicies(restored.events).copies, [receipt]);
+      assert.equal(restored.bytes(files.find(f => f.path === "SKILL.md")!.digest).toString(), "instructions");
+      assert.deepEqual((await listProjectSkills(dest)).skills, []);
+    } finally {
+      restored.close();
+    }
+  } finally {
+    project.close();
+  }
+});

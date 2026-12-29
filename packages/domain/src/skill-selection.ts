@@ -1,3 +1,10 @@
+import {
+  skillPolicyChangeSchema,
+  skillCopyEventSchema,
+  type SkillPolicies,
+  type RecordedSkillPolicy,
+  type SkillCopyReceipt,
+} from "../../contracts/src/browser.ts";
 import type { SkillPin, SkillRevision } from "../../contracts/src/browser.ts";
 import { skillPinChangeSchema, type EventRecord, type RecordedSkillPin } from "../../contracts/src/browser.ts";
 
@@ -70,4 +77,20 @@ export function allowSkillCopy(revision: SkillRevision, policy: SkillPolicy, con
     !!consent &&
     sameRevision(consent, revision)
   );
+}
+export function currentSkillPolicies(events: readonly EventRecord[]): SkillPolicies {
+  const policies = new Map<string, RecordedSkillPolicy>();
+  const copies: SkillCopyReceipt[] = [];
+  for (const e of events) {
+    if (e.type === "SkillPolicyChanged") {
+      const { skillId, priority, mandatoryPinEventId, allowCopy } = skillPolicyChangeSchema.parse(e.data);
+      policies.set(skillId, { skillId, priority, mandatoryPinEventId, allowCopy, eventId: e.eventId });
+    }
+    if (e.type === "SkillCopied") copies.push(copyReceipt(e));
+  }
+  return { policies: [...policies.values()], copies };
+}
+export function copyReceipt(e: EventRecord): SkillCopyReceipt {
+  const { pinEventId, files } = skillCopyEventSchema.parse(e.data);
+  return { pinEventId, eventId: e.eventId, fileCount: files.length, bytes: files.reduce((sum, f) => sum + f.size, 0) };
 }
