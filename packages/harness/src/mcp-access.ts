@@ -1,0 +1,70 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import net from "node:net";
+import { once } from "node:events";
+import path from "node:path";
+import os from "node:os";
+
+export type McpScope = {
+  projectId: string;
+  sessionId: string;
+  threadId: string | null;
+  parentSessionId: string | null;
+  worktreeId: string | null;
+};
+const active = new WeakMap<object, () => void>();
+export function revokeScienceAccess(transport: object) {
+  active.get(transport)?.();
+  active.delete(transport);
+}
+
+// One local control socket per transport incarnation. The science process
+// may claim it once. The token is never part of the shared project config.
+export async function scienceAccess(transport: object, scope: McpScope, allowed: () => boolean) {
+  revokeScienceAccess(transport);
+  const name = "adept-" + randomBytes(12).toString("hex");
+  const endpoint =
+    process.platform === "win32"
+      ? "\\\\.\\pipe\\" + name
+      : path.join(os.tmpdir().length > 60 ? "/tmp" : os.tmpdir(), name);
+  const token = randomBytes(32).toString("hex");
+  const identity = JSON.stringify(scope);
+  const sockets = new Set<net.Socket>();
+  let owner: net.Socket | undefined;
+  let revoked = false;
+  const server = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => sockets.delete(socket));
+    socket.setTimeout(5000, () => socket.destroy());
+    let buf = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (data: string) => {
+      buf += data;
+      if (buf.length > 16384 || revoked) return socket.destroy();
+      while (buf.includes("\n")) {
+        const index = buf.indexOf("\n");
+        const message = buf.slice(0, index);
+        buf = buf.slice(index + 1);
+        if (!owner) {
+          const expected = Buffer.from(token + ":" + identity);
+          const got = Buffer.from(message);
+          if (got.length !== expected.length || !timingSafeEqual(got, expected)) return socket.destroy();
+          owner = socket;
+          socket.setTimeout(0);
+          socket.write("ready\n");
+        } else if (socket === owner && message === "check" && allowed()) socket.write("ok\n");
+        else return socket.destroy();
+      }
+    });
+  });
+  server.maxConnections = 8;
+  server.listen(endpoint);
+  await once(server, "listening");
+  server.unref();
+  active.set(transport, () => {
+    revoked = true;
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
+  return { ADEPT_MCP_ENDPOINT: endpoint, ADEPT_MCP_TOKEN: token, ADEPT_MCP_SCOPE: identity };
+}

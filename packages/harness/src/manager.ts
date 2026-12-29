@@ -1,3 +1,4 @@
+import { scienceAccess, revokeScienceAccess } from "./mcp-access.ts";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -387,6 +388,7 @@ async function ended(work: Promise<unknown>, limitMs: number): Promise<void> {
 /** The session ends or the caller has an error of its own, so nobody else would hear that the agent may still run. */
 async function closeAgent(transport: HarnessTransportHandle, sessionId: string): Promise<void> {
   try {
+    revokeScienceAccess(transport);
     await transport.close();
   } catch (err) {
     logFailure("AGENT_NOT_ENDED", `The agent of session ${sessionId} may still run`, err);
@@ -1040,8 +1042,40 @@ export class HarnessManager {
       try {
         // An agent that is restarted for another model gets the mode the session has now.
         const mode = live?.permissionMode ?? permissionMode;
+        let boundServers: typeof mcp.servers = [];
+        if (probe.effectiveTransport === "acp" && mcp.servers.length && cwd === path.resolve(this.project.root)) {
+          const parent = parentSessionId ? this.sessions.get(parentSessionId) : undefined;
+          const grant = await scienceAccess(
+            tr,
+            {
+              projectId: this.project.projectId,
+              sessionId,
+              threadId: threadId ?? null,
+              parentSessionId,
+              worktreeId: null,
+            },
+            () => {
+              const current = this.sessions.get(sessionId);
+              return (
+                !!current &&
+                !current.closing &&
+                !current.reviewFolder &&
+                current.transport === tr &&
+                current.threadId === threadId &&
+                current.cwd === cwd &&
+                (!parentSessionId ||
+                  (!!parent &&
+                    this.sessions.get(parentSessionId) === parent &&
+                    !parent.closing &&
+                    !parent.reviewFolder))
+              );
+            },
+          );
+          secretValues.push(grant.ADEPT_MCP_TOKEN);
+          boundServers = mcp.servers.map(s => ({ ...s, env: { ...s.env, ...grant } }));
+        }
         const started = await tr.start(cwd, overrideModel, mode, {
-          mcpServers: mcp.servers,
+          mcpServers: boundServers,
           ...(mcp.configPath ? { mcpConfigPath: mcp.configPath } : {}),
           // One that is restarted goes on with what it has got by now.
           ...(threadId && live
@@ -2314,6 +2348,7 @@ export class HarnessManager {
 
   private async endSession(live: LiveSession, reason: string, cancelTurn: boolean): Promise<void> {
     const { sessionId } = live;
+    revokeScienceAccess(live.transport);
     const waiting = live.turnQueue.splice(0);
     if (waiting.length) this.queueChanged(live);
     for (const { input } of waiting) this.notSent(live, input, reason);

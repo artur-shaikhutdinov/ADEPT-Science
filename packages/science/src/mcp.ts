@@ -1,3 +1,4 @@
+import { sessionGuard } from "./mcp-guard.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -29,7 +30,7 @@ const stiffnessNm = z.number().positive().optional().describe(`${OSCILLATOR}. 4 
 const comparedNumbers = z.union([z.number(), z.array(z.number()).min(1, { error: "At least one number is required" })]);
 
 // Every schema is strict: a misspelled field would be dropped, and the tool would calculate with a default.
-export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
+export function createScienceMcpServer(worker = new ScienceWorkerClient(), authorize?: () => Promise<void>) {
   const server = new McpServer({
     name: "adept-science",
     version: "0.0.1",
@@ -58,6 +59,7 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
         ),
     },
     async args => {
+      await authorize?.();
       const result =
         args.mode === "oscillator"
           ? await worker.verifyOscillatorCas(args)
@@ -67,6 +69,7 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
               rhs: args.rhs!,
               symbols: args.symbols,
             });
+      await authorize?.();
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -108,7 +111,9 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
         ),
     },
     async args => {
+      await authorize?.();
       const result = await worker.checkUnits(args);
+      await authorize?.();
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -127,7 +132,9 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
       }),
     },
     async args => {
+      await authorize?.();
       const result = await worker.solveOscillator(args);
+      await authorize?.();
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -144,7 +151,9 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
       }),
     },
     async args => {
+      await authorize?.();
       const result = await worker.numericCompare(args);
+      await authorize?.();
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -182,7 +191,9 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
       }),
     },
     async args => {
+      await authorize?.();
       const result = await worker.propagateUncertainty(args);
+      await authorize?.();
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -200,7 +211,9 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
       }),
     },
     async args => {
+      await authorize?.();
       const result = await worker.calibrationFit(args);
+      await authorize?.();
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -218,7 +231,9 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
       }),
     },
     async args => {
+      await authorize?.();
       const result = await worker.auditUnits(args);
+      await authorize?.();
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -230,7 +245,7 @@ const isDirectEntry =
   process.argv[1] && (process.argv[1].endsWith("mcp.ts") || process.argv[1].endsWith("science-mcp.mjs"));
 
 if (isDirectEntry) {
-  const server = createScienceMcpServer();
+  const server = createScienceMcpServer(new ScienceWorkerClient(), await sessionGuard(process.env));
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }
