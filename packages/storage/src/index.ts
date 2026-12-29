@@ -280,7 +280,9 @@ function manifestObjects(m: ResultManifest) {
 function collectEventHashes(e: EventRecord): string[] {
   const d = e.data;
   const hashes: string[] = [];
-  if (e.type === "WorktreeApplyRequested") {
+  if (e.type === "LeanFileChecked") {
+    hashes.push(String(d.sourceDigest), String(d.reportDigest));
+  } else if (e.type === "WorktreeApplyRequested") {
     for (const file of d.files as Array<{ primary: string | null; experiment: string | null }>) {
       if (file.primary) hashes.push(file.primary);
       if (file.experiment) hashes.push(file.experiment);

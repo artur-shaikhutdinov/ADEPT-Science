@@ -1,3 +1,4 @@
+import { leanCheckSchema } from "../../contracts/src/lean.ts";
 import {
   adversarialReviewSchema,
   bindingId as defaultBindingId,
@@ -100,6 +101,15 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       );
       if (!worktreeCompletionSchema.safeParse(d).success || prior?.type !== "WorktreeRequested")
         throw new ServiceError("INVALID_REQUEST", "No pending worktree creation");
+      break;
+    }
+    case "LeanFileChecked": {
+      const parsed = leanCheckSchema.safeParse(d);
+      if (!parsed.success) throw new ServiceError("INVALID_REQUEST", "Invalid Lean receipt");
+      const receipt = parsed.data;
+      const proof = state.results.get(receipt.attemptId)?.artifacts.find(a => a.artifactId === receipt.artifactId);
+      if (proof?.kind !== "proof" || proof.theorem !== receipt.theorem || proof.sourceDigest !== receipt.sourceDigest)
+        throw new ServiceError("CONFIG_CONFLICT", "Lean proof changed");
       break;
     }
     case "UnitSkillChecked": {

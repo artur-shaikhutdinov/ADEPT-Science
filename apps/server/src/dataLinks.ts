@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 // Where the data file of a dataset is that was not copied into the project: `.adept/external-<digest>.local`. A project can
 // come from somebody else, and on Windows only to look for a file such as `\\server\share\x` already contacts that server.
 // So the path counts only with a proof that the user has linked this file to this project with this host.
@@ -12,6 +13,12 @@ const hostKeys = new WeakMap<Project, Buffer>();
 /** Gives the project the key of its host (see `loadRunKey`). Without it a link lasts as long as this process. */
 export function setHostKey(p: Project, key: Buffer) {
   hostKeys.set(p, key);
+}
+
+export function leanReceiptSignature(p: Project, body: string) {
+  return createHmac("sha256", hostKeys.get(p) ?? ownRunKey)
+    .update(JSON.stringify(["lean-audit", realProjectDir(p.dir), p.projectId, body]))
+    .digest("hex");
 }
 
 const place = (p: Project, digest: string) => path.join(p.dir, "external-" + digest + ".local");

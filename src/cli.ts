@@ -1,3 +1,5 @@
+import { installLean } from "../packages/execution/src/lean-install.ts";
+import { resolveHostDir } from "../packages/contracts/src/host-dir.ts";
 import { verifyPublication } from "../apps/server/src/publication.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -206,6 +208,7 @@ function readOptions(cmd: string, args: string[]): Record<string, unknown> {
 }
 
 async function runCommand(cmd: string, args: string[]) {
+  if (cmd === "lean" && args.length === 1 && args[0] === "install") return installLean(resolveHostDir());
   if (cmd === "publication" && args[0] === "verify" && args[1]) return verifyPublication(args[1]);
   if (cmd === "restore") {
     const [root, archive] = args;
@@ -724,6 +727,19 @@ async function runCommand(cmd: string, args: string[]) {
             excludeTracked,
           });
         return await client.request("worktree.preview", { projectId, includeNew, excludeTracked });
+      }
+      case "lean": {
+        const [action, root, attemptId, artifactId] = args;
+        if (!root || !attemptId || !artifactId || args.length !== 4 || !["check", "latest"].includes(action))
+          throw new ServiceError("INVALID_REQUEST", "adept lean install | check|latest PROJECT ATTEMPT ARTIFACT");
+        const { projectId } = await openProject(client, root);
+        const ev = await client.request("graph.evidence.get", { attemptId }, { projectId });
+        const proof = ev.manifest.artifacts.find(a => a.artifactId === artifactId);
+        if (proof?.kind !== "proof") throw new ServiceError("INVALID_REQUEST", "Expected a Lean proof");
+        const target = { projectId, attemptId, artifactId, sourceDigest: proof.sourceDigest };
+        return action === "latest"
+          ? await client.request("science.lean.latest", target)
+          : await client.request("science.lean.check", { ...target, requestId: randomUUID() });
       }
       case "skill": {
         const [action, root, skillId, version, digest, expected] = args;

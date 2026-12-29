@@ -1,3 +1,4 @@
+import { leanTarget, type LeanView } from "../lean.ts";
 import { unitSkillInputSchema, type UnitSkillReceipt } from "../skills.ts";
 import { z } from "zod";
 import {
@@ -89,6 +90,14 @@ const oscillatorUnits = [
 export type CasVerifyResult = { passed: boolean } & Partial<OscillatorCasResult & IdentityCasResult>;
 
 export const scienceMethods = {
+  "science.lean.check": returns<LeanView>()({
+    params: leanTarget.extend({ projectId, requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "REQUEST_ID_REUSED", "INVALID_REQUEST"],
+  }),
+  "science.lean.latest": returns<LeanView | null>()({
+    params: leanTarget.extend({ projectId }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT"],
+  }),
   "skill.runUnits": returns<UnitSkillReceipt>()({
     params: z.strictObject({
       projectId,

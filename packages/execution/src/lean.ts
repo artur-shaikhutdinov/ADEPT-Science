@@ -120,13 +120,15 @@ export async function checkLeanFile(
     const audit = error ? null : parseLeanAudit(stdout, opts.theorem, source.split("\n").length);
     // Compiler messages from unrestricted metaprograms cannot certify themselves.
     const plain =
-      source.split("\n").some(s => s.startsWith("theorem " + opts.theorem + " : ")) &&
+      source
+        .split("\n")
+        .some(s => s.startsWith("theorem " + opts.theorem + " : ") || s.startsWith("theorem " + opts.theorem + " (")) &&
       opts.source
         .split(/\r?\n/)
         .every(
           row =>
             !row.trim() ||
-            /^(?:theorem|axiom) [A-Za-z_][A-Za-z0-9_]* : [A-Za-z0-9 =+()*]+(?::= (?:by )?(?:exact )?[A-Za-z_][A-Za-z0-9_]*)?$/.test(
+            /^(?:theorem|axiom) [A-Za-z_][A-Za-z0-9_]*(?: \([A-Za-z_]+ : (?:Nat|Int|Bool)\))* : [A-Za-z0-9 =+()*]+(?::= (?:by )?(?:exact )?[A-Za-z_][A-Za-z0-9_]*)?$/.test(
               row,
             ),
         );

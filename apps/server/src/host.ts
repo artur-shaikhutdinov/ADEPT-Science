@@ -369,7 +369,7 @@ export class HostServer {
       ...settings.mapped,
       ...profiles.mapped,
       ...graphHandlers(this.handlerHost).mapped,
-      ...scienceHandlers(this.handlerHost).mapped,
+      ...scienceHandlers({ ...this.handlerHost, hostDir: this.hostDir }).mapped,
       ...dataHandlers(this.handlerHost).mapped,
       ...comparisonHandlers({ ...this.handlerHost, projects: this.projects }).mapped,
       ...libraryHandlers(this.handlerHost).mapped,

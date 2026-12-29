@@ -1326,6 +1326,14 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["missing review", { projectId, requestId: "new" }, /reviewDigest|string/i],
   ],
+  "science.lean.check": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing proof", { projectId }, /string|attemptId|uuid/i],
+  ],
+  "science.lean.latest": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing proof", { projectId }, /string|attemptId/i],
+  ],
   "skill.runUnits": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     [
