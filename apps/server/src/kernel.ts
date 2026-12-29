@@ -3,7 +3,9 @@ import fs from "node:fs";
 import { runLeanCells } from "../../../packages/execution/src/lean.ts";
 import { kernelProfile } from "../../../packages/execution/src/kernel-install.ts";
 
-import { runPythonCells } from "../../../packages/execution/src/python-cells.ts";
+import { randomUUID } from "node:crypto";
+import { notebookVersionSchema, notebookLimit } from "../../../packages/contracts/src/index.ts";
+import { runPythonCells, notebookRows } from "../../../packages/execution/src/python-cells.ts";
 import {
   canonical,
   digest,
@@ -37,6 +39,64 @@ export function notebookRuns(p: Project, versionId: string): NotebookRun[] {
     }
   }
   return [...results.values()].reverse();
+}
+// Materialize one run only. Preserve imported code and metadata in the original revision.
+export function captureRun(p: Project, versionId: string, runId: string, requestId: string) {
+  p.assertHealthy();
+  const run = notebookRuns(p, versionId).find(r => r.runId === runId);
+  const versions = history(p);
+  const version = versions.find(v => v.eventId === versionId);
+  if (!version || !run?.reportDigest || !["failed", "completed"].includes(run.outcome))
+    throw new ServiceError("INVALID_REQUEST", "No recorded outputs for this revision");
+  const previous = p.events.find(e => e.requestId === requestId);
+  if (previous) {
+    const saved = versions.find(v => v.eventId === previous.eventId);
+    if (saved?.capturedRunId !== runId) throw new ServiceError("REQUEST_ID_REUSED", "Different notebook capture");
+    return saved;
+  }
+  if (p.objectByteLength(run.reportDigest) > 8388608 || p.objectByteLength(version.digest) !== version.size)
+    throw new ServiceError("INVALID_REQUEST", "Invalid notebook size");
+  const report = JSON.parse(p.bytes(run.reportDigest).toString("utf8"));
+  const rows = notebookRows.parse(report.rows);
+  const original = p.bytes(version.digest);
+  const { cells } = inspectNotebook(original);
+  const document = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(original));
+  for (const c of document.cells)
+    if (c.cell_type === "code") {
+      c.outputs = [];
+      c.execution_count = null;
+      delete c.metadata.execution;
+      delete c.metadata.trusted;
+    }
+  delete document.metadata.widgets;
+  for (const [i, row] of rows.entries()) {
+    const index = run.positions[i],
+      cell = cells[index];
+    if (
+      cell?.kind !== "code" ||
+      report.trace?.[i]?.executionId !== runId + "/" + i ||
+      report.trace[i].revision !== digest(cell.source)
+    )
+      throw new ServiceError("INVALID_REQUEST", "Unexpected execution trace");
+    const c = document.cells[index];
+    c.execution_count = i + 1;
+    c.outputs = row.outputs.map(o => (o.output_type === "execute_result" ? { ...o, execution_count: i + 1 } : o));
+  }
+  document.metadata.adept_run = { versionId, runId, engine: run.engine ?? "python", reportDigest: run.reportDigest };
+  const bytes = Buffer.from(JSON.stringify(document));
+  if (bytes.length > notebookLimit) throw new ServiceError("INVALID_REQUEST", "Notebook with outputs exceeds 16 MiB");
+  const data = notebookVersionSchema.parse({
+    notebookId: randomUUID(),
+    capturedRunId: runId,
+    name: version.name.replace(/\.ipynb$/i, "").slice(0, 210) + "-" + runId.slice(0, 8) + ".ipynb",
+    revision: 1,
+    previous: null,
+    digest: digest(bytes),
+    size: bytes.length,
+    cells: cells.length,
+  });
+  p.put(bytes);
+  return { ...data, eventId: p.commit({ type: "NotebookSaved", requestId, data }).eventId };
 }
 export function notebookRun(p: Project, versionId: string, runId: string) {
   const run = notebookRuns(p, versionId).find(r => r.runId === runId);

@@ -188,6 +188,18 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
     case "NotebookSaved": {
       const parsed = notebookVersionSchema.safeParse(d);
       if (!parsed.success) throw new ServiceError("INVALID_REQUEST", "Invalid notebook revision");
+      if (
+        parsed.data.capturedRunId &&
+        (parsed.data.previous ||
+          !state.events.some(
+            e =>
+              e.type === "NotebookBatchEnded" &&
+              e.data.runId === parsed.data.capturedRunId &&
+              e.data.reportDigest &&
+              ["completed", "failed"].includes(String(e.data.outcome)),
+          ))
+      )
+        throw new ServiceError("INVALID_REQUEST", "Unknown source report");
       const last = state.events.findLast(
         e => e.type === "NotebookSaved" && e.data.notebookId === parsed.data.notebookId,
       );

@@ -90,7 +90,7 @@ const output = z.discriminatedUnion("output_type", [
     }),
   ),
 ]);
-const response = z
+export const notebookRows = z
   .array(
     z.strictObject({ message: z.string().min(1).max(256), status: z.enum(["ok", "error"]), outputs: z.array(output) }),
   )
@@ -164,7 +164,7 @@ export async function runPythonCells(
     const result = await executeSandboxedOnce(spec, grant, signal);
     const error = sandboxedRunError(result);
     if (error) throw Error(error);
-    const rows = response.parse(JSON.parse(result.stdout.toString("utf8")));
+    const rows = notebookRows.parse(JSON.parse(result.stdout.toString("utf8")));
     if (
       rows.length > sources.length ||
       rows.some((r, i) => r.status === "error" && i !== rows.length - 1) ||

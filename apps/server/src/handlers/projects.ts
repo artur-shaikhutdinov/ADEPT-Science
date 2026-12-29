@@ -2,7 +2,7 @@
 // `host.projects.*`, `host.inbox.*`, `project.*`, `journal.*`. The host keeps what they work on: it opens and closes the
 // projects and sends the inbox to its subscribers. Not here: `project.demo` (samples.ts), `project.evidence` (graph.ts)
 // and `project.rerunVerify` (science.ts).
-import { notebookRun, notebookRuns, cancelKernel, startBatch } from "../kernel.ts";
+import { notebookRun, notebookRuns, cancelKernel, startBatch, captureRun } from "../kernel.ts";
 import * as books from "../notebooks.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -124,6 +124,8 @@ export function projectsHandlers(host: ProjectsHost) {
       "notebook.runs": ({ projectId, versionId }) => notebookRuns(host.requireProject(projectId).project, versionId),
       "notebook.result": ({ projectId, versionId, runId }) =>
         notebookRun(host.requireProject(projectId).project, versionId, runId),
+      "notebook.capture": ({ projectId, versionId, runId, requestId }) =>
+        captureRun(host.requireProject(projectId).project, versionId, runId, requestId),
       "notebook.cancel": ({ projectId, runId }) => cancelKernel(host.requireProject(projectId).project, runId),
       "notebook.history": ({ projectId }) => books.history(host.requireProject(projectId).project),
       "notebook.upload": ({ projectId, uploadId, offset, base64 }) =>

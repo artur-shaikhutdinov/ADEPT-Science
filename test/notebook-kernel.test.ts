@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { digest, provenance } from "../packages/contracts/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { upload, save } from "../apps/server/src/notebooks.ts";
-import { startBatch, notebookRun, cancelKernel, kernelBusy } from "../apps/server/src/kernel.ts";
+import { captureRun, startBatch, notebookRun, cancelKernel, kernelBusy } from "../apps/server/src/kernel.ts";
 
 test(
   "fresh isolated Python batches bind streams and errors to notebook revisions",
@@ -51,6 +51,18 @@ test(
     const done = await wait(first.runId);
     assert.equal(done.outcome, "completed");
     assert.match(done.output!, /6\s+\[3\] ok\s+42/);
+    const saved = captureRun(project, versionId, first.runId, "snapshot");
+    assert.deepEqual(captureRun(project, versionId, first.runId, "snapshot"), saved);
+    assert.throws(() => captureRun(project, randomUUID(), first.runId, "snapshot"), /revision/);
+    assert.notEqual(saved.digest, digest(bytes));
+    const output = JSON.parse(project.bytes(saved.digest).toString());
+    assert.deepEqual(
+      output.cells.map((c: { execution_count: number | null }) => c.execution_count),
+      [1, 2, 3, null, null],
+    );
+    assert.equal(output.cells[2].outputs[0].data["text/plain"], "42");
+    assert.equal(output.metadata.adept_run.reportDigest, done.reportDigest);
+    assert.deepEqual(project.bytes(digest(bytes)), bytes);
     const report = JSON.parse(project.bytes(done.reportDigest!).toString());
     const revisions = new Map<string, string>(
       report.trace.map((s: { cell: string; revision: string }) => [s.cell, s.revision]),
@@ -70,6 +82,9 @@ test(
     const fresh = await wait(other.runId);
     assert.equal(fresh.outcome, "failed");
     assert.match(fresh.output!, /NameError/);
+    assert.throws(() => captureRun(project, versionId, fresh.runId, "snapshot"), /Different notebook/);
+    const failure = captureRun(project, versionId, fresh.runId, "failure");
+    assert.equal(JSON.parse(project.bytes(failure.digest).toString()).cells[2].outputs[0].ename, "NameError");
     const slow = startBatch(project, installed, "slow", { versionId, positions: [4] });
     assert.equal(cancelKernel(project, first.runId), false);
     assert.equal(cancelKernel(project, slow.runId), true);

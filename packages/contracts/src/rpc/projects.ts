@@ -207,6 +207,10 @@ export const projectsMethods = {
     params: z.strictObject({ projectId, versionId: z.uuid(), runId: z.uuid() }),
     errors: ["PROJECT_NOT_OPEN", "INVALID_REQUEST"],
   }),
+  "notebook.capture": returns<NotebookVersion>()({
+    params: z.strictObject({ projectId, versionId: z.uuid(), runId: z.uuid(), requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "INVALID_REQUEST", "REQUEST_ID_REUSED"],
+  }),
   "notebook.cancel": returns<boolean>()({
     params: z.strictObject({ projectId, runId: z.uuid() }),
     errors: ["PROJECT_NOT_OPEN"],

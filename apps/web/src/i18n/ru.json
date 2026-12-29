@@ -189,6 +189,7 @@
   "inspector.objRejected": "Отклонено",
   "inspector.notebookEmpty": "Трассы блокнота нет",
   "notebook.title": "Блокнот",
+  "notebook.capture": "Сохранить копию с выводом только этого запуска",
   "notebook.static": "Локальный просмотр без запуска ядра. Происхождение сохранённых результатов неизвестно.",
   "notebook.new": "Новый блокнот",
   "notebook.history": "История ревизий",

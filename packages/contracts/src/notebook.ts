@@ -56,6 +56,7 @@ export function inspectNotebook(bytes: Uint8Array) {
 export const notebookLimit = 16 * 1024 * 1024;
 export const notebookChunk = 512 * 1024;
 export const notebookVersionSchema = z.strictObject({
+  capturedRunId: z.uuid().optional(),
   notebookId: z.uuid(),
   name: z
     .string()

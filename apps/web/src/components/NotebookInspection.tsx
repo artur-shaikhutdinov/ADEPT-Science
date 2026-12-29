@@ -278,7 +278,8 @@ export function NotebookInspection({
         )}
       </fieldset>
       {rpc && view?.saved && !dirty && editing === undefined && (
-        <PythonBatch
+        <NotebookBatch
+          onCapture={saved => list(rows => [saved, ...rows])}
           key={view.saved.eventId}
           rpc={rpc}
           locale={locale}
@@ -353,7 +354,8 @@ export function NotebookInspection({
   );
 }
 
-function PythonBatch({
+function NotebookBatch({
+  onCapture,
   rpc,
   locale,
   versionId,
@@ -365,8 +367,10 @@ function PythonBatch({
   versionId: string;
   positions: number[];
   current: number;
+  onCapture: (saved: NotebookVersion) => void;
 }) {
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
+  const [captured, setCaptured] = React.useState<NotebookVersion>();
   const [engine, setEngine] = React.useState<"python" | "lean4">("python");
   const [rows, setRows] = React.useState<NotebookRun[]>([]);
   const [selected, setSelected] = React.useState<string>();
@@ -481,6 +485,34 @@ function PythonBatch({
           ))}
         </select>
       )}
+      {result?.runId === selected &&
+        result?.reportDigest &&
+        (captured?.capturedRunId === selected ? (
+          <p role="status">{captured?.name}</p>
+        ) : (
+          <button
+            disabled={busy}
+            onClick={async () => {
+              wait(true);
+              fail(false);
+              try {
+                const saved = await rpc("notebook.capture", {
+                  versionId,
+                  runId: result.runId,
+                  requestId: crypto.randomUUID(),
+                });
+                onCapture(saved);
+                setCaptured(saved);
+              } catch {
+                fail(true);
+              } finally {
+                wait(false);
+              }
+            }}
+          >
+            {t("notebook.capture")}
+          </button>
+        ))}
       {result?.runId === selected && result?.output && (
         <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "32vh", overflow: "auto" }}>
           {result.output}
