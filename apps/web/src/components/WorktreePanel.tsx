@@ -21,8 +21,19 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
   const [receipt, setReceipt] = React.useState<ApplyReceipt | WorktreeCheckpoint>();
   const [history, setHistory] = React.useState<WorktreeCheckpoint[]>([]);
   const [confirm, setConfirm] = React.useState<"apply" | "restore">();
+  const [removal, selectRemoval] = React.useState<string>();
+  async function remove(tree: WorktreeInfo) {
+    const result = await request(({ send }) =>
+      send("worktree.remove", { requestId: crypto.randomUUID(), worktreeId: tree.worktreeId, snapshot: tree.snapshot }),
+    );
+    if (result) {
+      setTrees(rows => rows.filter(r => r.worktreeId !== tree.worktreeId));
+      if (diff?.worktreeId === tree.worktreeId) setDiff(undefined);
+    }
+  }
   async function request<T>(command: (cmd: Command) => Promise<T>) {
     setBusy(true);
+    selectRemoval(undefined);
     setConfirm(undefined);
     try {
       return await dispatch(command, { project });
@@ -122,15 +133,32 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
             )}
           </>
         )}
-        {trees.map(tree => (
-          <button
-            key={tree.worktreeId}
-            disabled={tree.status !== "created"}
-            onClick={() => void compare(tree.worktreeId)}
-          >
-            {tree.status === "created" ? t("branches.compare") : tree.status} · {tree.worktreeId.slice(0, 8)}
-          </button>
-        ))}
+        {trees
+          .filter(tree => tree.status !== "removed")
+          .map(tree => (
+            <div key={tree.worktreeId}>
+              <button disabled={tree.status !== "created"} onClick={() => void compare(tree.worktreeId)}>
+                {tree.status === "created" ? t("branches.compare") : tree.status} · {tree.worktreeId.slice(0, 8)}
+              </button>
+              {tree.status === "created" &&
+                (removal === tree.worktreeId ? (
+                  <div>
+                    <p>{t("branches.removeInfo")}</p>
+                    <button onClick={() => void remove(tree)}>{t("branches.remove")}</button>
+                    <button onClick={() => selectRemoval(undefined)}>{t("common.cancel")}</button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => {
+                      setConfirm(undefined);
+                      selectRemoval(tree.worktreeId);
+                    }}
+                  >
+                    {t("branches.remove")}…
+                  </button>
+                ))}
+            </div>
+          ))}
         {diff && (
           <>
             <strong>

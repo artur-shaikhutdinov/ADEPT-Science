@@ -2,6 +2,8 @@ import path from "node:path";
 import { lstat, realpath, mkdir, unlink, chmod, rename, link } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import {
+  type WorktreeRemoval,
+  worktreeRemovalSchema,
   worktreeIntentSchema,
   applyCheckpointSchema,
   applyDecisionSchema,
@@ -118,6 +120,9 @@ export function worktrees(project: Project) {
     if (event.type === "WorktreeRequested") {
       const { worktreeId, head, snapshot } = worktreeIntentSchema.parse(event.data);
       result.set(worktreeId, { worktreeId, head, snapshot, status: "creating" });
+    } else if (event.type === "WorktreeRemoved") {
+      const entry = result.get(String(event.data.worktreeId));
+      if (entry) entry.status = "removed";
     } else if (event.type === "WorktreeSettled") {
       const { worktreeId, status } = worktreeCompletionSchema.parse(event.data);
       const entry = result.get(worktreeId);
@@ -451,6 +456,49 @@ export async function createWorktree(
     }
     finish("created");
     return { worktreeId, head: preview.head, snapshot, status: "created" };
+  } finally {
+    creating.delete(project);
+  }
+}
+
+// Retire only a clean managed checkout. The Git branch and journal snapshot remain available.
+export async function removeWorktree(ctx: WorktreeContext, target: WorktreeRemoval, requestId: string) {
+  const { project } = ctx;
+  if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
+  project.assertHealthy();
+  const data = worktreeRemovalSchema.parse(target);
+  const prior = project.events.find(e => e.requestId === requestId);
+  if (prior) {
+    if (prior.type !== "WorktreeRemoved" || canonical(prior.data) !== canonical(data))
+      throw new ServiceError("REQUEST_ID_REUSED", "Different removal request");
+    return { ...data, eventId: prior.eventId };
+  }
+  if (
+    creating.has(project) ||
+    checkpoints(project).some(c => c.worktreeId === data.worktreeId && c.status === "pending")
+  )
+    conflict("Worktree operation in progress");
+  creating.add(project);
+  try {
+    const { primary, branch, info } = await managedDirectory(ctx, data.worktreeId);
+    if (info.snapshot !== data.snapshot) conflict("Review the worktree snapshot first");
+    const run = await createAsyncGitRunner(branch, { sandbox: "off" });
+    const status = await git(run, [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--ignored",
+      "--untracked-files=all",
+      "--ignore-submodules=none",
+    ]);
+    const flags = await git(run, ["ls-files", "-v", "-z"]);
+    if (status || flags.split("\0").some(row => row && !row.startsWith("H ")))
+      conflict("Preserve unsaved, ignored or hidden files before removing this worktree");
+    const main = await createAsyncGitRunner(primary, { sandbox: "off" });
+    await managedDirectory(ctx, data.worktreeId);
+    await git(main, ["worktree", "remove", "--", branch]);
+    const { eventId } = project.commit({ type: "WorktreeRemoved", requestId, data });
+    return { ...data, eventId };
   } finally {
     creating.delete(project);
   }

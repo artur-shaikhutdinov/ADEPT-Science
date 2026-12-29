@@ -6,7 +6,7 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { Project } from "../packages/storage/src/index.ts";
 import { moveSnapshot } from "../apps/server/src/data.ts";
-import { checkpoints } from "../apps/server/src/worktrees.ts";
+import { checkpoints, removeWorktree } from "../apps/server/src/worktrees.ts";
 import { diffWorktree, applyWorktree, restoreCheckpoint } from "../apps/server/src/worktrees.ts";
 import { previewWorktree, createWorktree, worktrees } from "../apps/server/src/worktrees.ts";
 
@@ -154,6 +154,34 @@ test("two controlled worktrees share a reviewed snapshot and preserve the author
     await restoreCheckpoint(ctx, pending.checkpointId, "confirmed-restore");
     assert.equal(checkpoints(reopened)[0].status, "restored");
     assert.ok(!fs.existsSync(path.join(root, "analysis.py")));
+    const dirty = Array.from(worktrees(reopened).values())[0];
+    await assert.rejects(
+      removeWorktree(ctx, { worktreeId: dirty.worktreeId, snapshot: dirty.snapshot }, "dirty"),
+      /unsaved/,
+    );
+    const preview = await previewWorktree(root, true);
+    const excludeTracked = preview.changes.filter(c => c.status !== "??").map(c => c.path);
+    const clean = await previewWorktree(root, true, [], excludeTracked);
+    const { worktreeId, snapshot } = await createWorktree(reopened, root, host, true, "clean", {
+      includeNew: [],
+      excludeTracked,
+      reviewDigest: clean.reviewDigest,
+    });
+    const target = { worktreeId, snapshot };
+    const dir = path.join(host, "worktrees", worktreeId);
+    fs.appendFileSync(path.join(root, ".git", "info", "exclude"), "\nignored.tmp\n");
+    const ignored = path.join(dir, "ignored.tmp");
+    fs.writeFileSync(ignored, "private");
+    await assert.rejects(removeWorktree(ctx, target, "ignored"), /ignored/);
+    assert.equal(fs.readFileSync(ignored, "utf8"), "private");
+    fs.unlinkSync(ignored);
+    await assert.rejects(removeWorktree(ctx, { ...target, snapshot: "0".repeat(64) }, "wrong"), /snapshot/);
+    const receipt = await removeWorktree(ctx, target, "remove");
+    assert.deepEqual(await removeWorktree(ctx, target, "remove"), receipt);
+    assert.equal(worktrees(reopened).get(worktreeId)?.status, "removed");
+    assert.equal(fs.existsSync(dir), false);
+    assert.equal(git("rev-parse", "refs/heads/adept/" + worktreeId), clean.head);
+    assert.ok(reopened.verify().ok);
   } finally {
     reopened.close();
   }

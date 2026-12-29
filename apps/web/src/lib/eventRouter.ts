@@ -50,6 +50,7 @@ const LEAVES_APPROVALS: ReadonlySet<string> = new Set([
   "BindingDecisionWithdrawn",
   "WorktreeApplyRequested",
   "WorktreeApplyDecided",
+  "WorktreeRemoved",
   "WorktreeRequested",
   "WorktreeSettled",
   "LeanFileChecked",

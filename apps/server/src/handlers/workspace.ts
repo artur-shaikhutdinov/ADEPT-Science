@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { checkpoints } from "../worktrees.ts";
 import {
+  removeWorktree,
   previewWorktree,
   createWorktree,
   worktrees,
@@ -39,6 +40,8 @@ export function workspaceHandlers(host: WorkspaceHost) {
         const { root, trusted } = host.requireProject(projectId);
         return previewWorktree(root, trusted, includeNew, excludeTracked);
       },
+      "worktree.remove": ({ projectId, requestId, ...target }) =>
+        removeWorktree({ ...host.requireProject(projectId), hostDir: host.hostDir }, target, requestId),
       "worktree.list": ({ projectId }) => Array.from(worktrees(host.requireProject(projectId).project).values()),
       "worktree.create": ({ projectId, requestId, ...selection }) => {
         const { root, trusted, project } = host.requireProject(projectId);

@@ -14,6 +14,8 @@
   "branches.apply": "Apply selected files",
   "branches.checkpoint": "Checkpoint",
   "branches.restored": "Restored",
+  "branches.remove": "Remove checkout",
+  "branches.removeInfo": "Only a clean checkout can be removed. The branch and its snapshot will be retained.",
   "branches.restore": "Restore checkpoint",
   "branches.confirmApply": "Replace the selected files in the primary working tree, including deletions?",
   "branches.confirmRestore": "Undo the entire transfer in the primary working tree?",

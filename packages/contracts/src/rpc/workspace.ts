@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { worktreeRemovalSchema, type WorktreeRemovalReceipt } from "../worktrees.ts";
 import type { WorktreeCheckpoint } from "../worktrees.ts";
 import { applySelectionSchema, type ApplyReceipt } from "../worktrees.ts";
 import type { WorktreeDiff } from "../worktrees.ts";
@@ -45,6 +46,10 @@ export const workspaceMethods = {
   }),
   "worktree.create": returns<WorktreeInfo>()({
     params: createWorktreeSchema.extend({ projectId, requestId: requiredText("requestId").pipe(z.string().max(160)) }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
+  "worktree.remove": returns<WorktreeRemovalReceipt>()({
+    params: worktreeRemovalSchema.extend({ projectId, requestId: z.uuid() }),
     errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
   }),
   "worktree.list": returns<WorktreeInfo[]>()({

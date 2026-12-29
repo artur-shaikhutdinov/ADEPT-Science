@@ -1,3 +1,4 @@
+import { worktreeRemovalSchema } from "../../contracts/src/worktrees.ts";
 import { leanCheckSchema } from "../../contracts/src/lean.ts";
 import {
   adversarialReviewSchema,
@@ -83,6 +84,24 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
         )
       )
         throw new ServiceError("INVALID_REQUEST", "Invalid worktree decision");
+      break;
+    }
+    case "WorktreeRemoved": {
+      const prior = state.events.findLast(
+        event => ["WorktreeSettled", "WorktreeRemoved"].includes(event.type) && event.data.worktreeId === d.worktreeId,
+      );
+      if (
+        !worktreeRemovalSchema.safeParse(d).success ||
+        prior?.type !== "WorktreeSettled" ||
+        prior.data.status !== "created" ||
+        !state.events.some(
+          event =>
+            event.type === "WorktreeRequested" &&
+            event.data.worktreeId === d.worktreeId &&
+            event.data.snapshot === d.snapshot,
+        )
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "No matching managed worktree");
       break;
     }
     case "WorktreeRequested": {

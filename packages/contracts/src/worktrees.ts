@@ -89,5 +89,10 @@ export type WorktreeInfo = {
   worktreeId: string;
   head: string;
   snapshot: string;
-  status: "creating" | "created" | "failed";
+  status: "creating" | "created" | "failed" | "removed";
+};
+export const worktreeRemovalSchema = z.strictObject({ worktreeId: z.uuid(), snapshot: sha256Schema });
+export type WorktreeRemoval = z.infer<typeof worktreeRemovalSchema>;
+export type WorktreeRemovalReceipt = WorktreeRemoval & {
+  eventId: string;
 };

@@ -1321,6 +1321,10 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["invalid worktree", { projectId, worktreeId: "../other" }, /uuid/i],
   ],
+  "worktree.remove": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing snapshot", { projectId }, /string|uuid/i],
+  ],
   "worktree.list": onlyProjectRows,
   "worktree.create": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],

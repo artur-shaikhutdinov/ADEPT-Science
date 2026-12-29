@@ -689,6 +689,15 @@ async function runCommand(cmd: string, args: string[]) {
             paths,
           });
         }
+        if (action === "remove" && root && options.length === 2) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("worktree.remove", {
+            projectId,
+            requestId: randomUUID(),
+            worktreeId: options[0],
+            snapshot: options[1],
+          });
+        }
         if (action === "restore" && root && options.length === 1) {
           const { projectId } = await openProject(client, root);
           return await client.request("worktree.restore", {
