@@ -93,8 +93,7 @@ export function assertRequiredControls(grant: SandboxGrant, report: SandboxRepor
   }
 }
 
-export function prepareSandboxSpawn(opts: {
-  runtime: ScriptRuntime;
+type RuntimeOptions = {
   entrypointLogical: string;
   scriptArgs: string[];
   attemptDir: string;
@@ -105,8 +104,22 @@ export function prepareSandboxSpawn(opts: {
   extraEnv?: Record<string, string>;
   /** Names the Linux resource scope (the attempt ID). */
   attemptTag?: string;
-}): SandboxSpawnSpec & { runtimeInfo: { runtime: ScriptRuntime; exe: string; version: string } } {
-  const rt = resolveRuntime(opts.runtime);
+};
+
+export function prepareSandboxSpawn(opts: RuntimeOptions & { runtime: ScriptRuntime }) {
+  return prepareRuntime(opts, resolveRuntime(opts.runtime));
+}
+
+// Internal only. Never expose executable paths on the script RPC.
+export function prepareLeanSandbox(opts: RuntimeOptions, exe: string, version: string) {
+  if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw new Error("Lean requires isolation");
+  return prepareRuntime({ ...opts, runtime: "lean" as const }, { exe, version, baseArgs: ["--json", "-j1"] });
+}
+
+function prepareRuntime<T extends ScriptRuntime | "lean">(
+  opts: RuntimeOptions & { runtime: T },
+  rt: ReturnType<typeof resolveRuntime>,
+): SandboxSpawnSpec & { runtimeInfo: { runtime: T; exe: string; version: string } } {
   const env: Record<string, string> = {
     ...buildScrubbedEnv(opts.grant),
     ...(opts.extraEnv ?? {}),

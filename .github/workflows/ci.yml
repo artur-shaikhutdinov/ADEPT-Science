@@ -181,6 +181,18 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
         run: pnpm build
 
+      - name: Cache pinned Lean archive
+        if: steps.changes.outputs.docs_only != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/lean-archives
+          key: lean-4.37.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/v064-ci-lean.ps1') }}
+
+      - name: Verify and unpack Lean for isolated compiler tests
+        if: steps.changes.outputs.docs_only != 'true'
+        shell: pwsh
+        run: ./scripts/v064-ci-lean.ps1
+
       - name: Unit & integration test suite
         if: steps.changes.outputs.docs_only != 'true'
         run: pnpm test

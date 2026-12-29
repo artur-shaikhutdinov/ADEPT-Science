@@ -293,7 +293,7 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
 }
 
 export function buildWindowsSpawn(opts: {
-  runtime: "python" | "node" | "tectonic";
+  runtime: "python" | "node" | "tectonic" | "lean";
   runtimeExe: string;
   runtimeArgs: string[];
   entrypointLogical: string;
@@ -371,6 +371,9 @@ export function buildWindowsSpawn(opts: {
     if (opts.runtime === "python") {
       const dirs = new Set([path.dirname(executable), path.dirname(fs.realpathSync(executable))]);
       for (const dir of dirs) if (dir !== probedPythonDir) helperArgs.push("--ro", dir);
+    } else if (opts.runtime === "lean") {
+      const bin = path.dirname(executable);
+      helperArgs.push("--ro", bin, "--ro", path.join(path.dirname(bin), "lib", "lean"));
     } else if (executable !== runtimeExe) {
       helperArgs.push("--ro", path.dirname(executable));
     }
