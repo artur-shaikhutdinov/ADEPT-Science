@@ -1,6 +1,7 @@
 import { open, opendir, lstat, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
+import { z } from "zod";
 import {
   canonical,
   digest,
@@ -46,9 +47,50 @@ export const unitSkill: SkillRevision = {
   digest: digest(canonical(files)),
 };
 
-export async function skillCatalog(root: string) {
+const connections = z.strictObject({
+  groups: z
+    .array(
+      z.strictObject({
+        id: skillIdSchema,
+        projects: z.array(z.string().min(1).max(256)).max(256),
+      }),
+    )
+    .max(16),
+});
+
+// Only a local host configuration may connect group directories. Project metadata never supplies paths.
+export async function skillCatalog(root: string, local?: { hostDir: string; projectId: string }) {
   const catalog = await listProjectSkills(root);
   catalog.skills.unshift(unitSkill);
+  if (!local) return catalog;
+  const budget = { bytes: MAX_LIBRARY, entries: MAX_ENTRIES };
+  const base = path.join(await realpath(local.hostDir), "skills");
+  async function include(sourceId: string, dir: string, optional = false) {
+    const other = await scanLibrary(dir, budget, optional);
+    for (const skill of other.skills) catalog.skills.push({ ...skill, sourceId });
+    for (const issue of other.issues) catalog.issues.push({ ...issue, name: sourceId + "/" + issue.name });
+  }
+  try {
+    await checkDirectory(base);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") catalog.issues.push({ name: "skills", reason: reason(e) });
+    return catalog;
+  }
+  await include("personal", path.join(base, "personal"), true);
+  try {
+    const bytes = await readResource(path.join(base, "connections.json"), { bytes: 65536 });
+    const parsed = connections.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+    if (new Set(parsed.groups.map(g => g.id)).size !== parsed.groups.length)
+      throw new InvalidSkill("DUPLICATE_LIBRARY");
+    const selected = parsed.groups.filter(g => g.projects.includes(local.projectId));
+    if (selected.length) {
+      const groups = path.join(base, "groups");
+      await checkDirectory(groups);
+      for (const group of selected) await include("group:" + group.id, path.join(groups, group.id));
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") catalog.issues.push({ name: "connections", reason: reason(e) });
+  }
   return catalog;
 }
 
@@ -100,10 +142,16 @@ export async function runUnitSkill(
 }
 
 // The pin records an identity only. It never grants permission to run or copy the method.
-export async function pinProjectSkill(project: Project, root: string, requestId: string, change: SkillPinChange) {
+export async function pinProjectSkill(
+  project: Project,
+  root: string,
+  requestId: string,
+  change: SkillPinChange,
+  hostDir?: string,
+) {
   project.assertHealthy();
   if (!project.hasRequest(requestId)) {
-    const catalog = await skillCatalog(root);
+    const catalog = await skillCatalog(root, hostDir ? { hostDir, projectId: project.projectId } : undefined);
     if (!catalog.skills.some(skill => sameRevision(skill, change.pin)))
       throw new ServiceError("CONFIG_CONFLICT", "Skill content changed or is unavailable. Review the catalog.");
   }
@@ -213,16 +261,25 @@ async function inspect(
 }
 
 export async function listProjectSkills(root: string): Promise<SkillCatalog> {
-  const result: SkillCatalog = { skills: [], issues: [] };
-  const budget = { bytes: MAX_LIBRARY, entries: MAX_ENTRIES };
   try {
     const adept = path.join(await realpath(root), ".adept");
     await checkDirectory(adept);
-    const base = path.join(adept, "skills");
+    return await scanLibrary(path.join(adept, "skills"), { bytes: MAX_LIBRARY, entries: MAX_ENTRIES }, true);
+  } catch (e) {
+    return { skills: [], issues: [{ name: "skills", reason: reason(e) }] };
+  }
+}
+async function scanLibrary(
+  base: string,
+  budget: { bytes: number; entries: number },
+  optional: boolean,
+): Promise<SkillCatalog> {
+  const result: SkillCatalog = { skills: [], issues: [] };
+  try {
     try {
       await checkDirectory(base);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return result;
+      if (optional && (e as NodeJS.ErrnoException).code === "ENOENT") return result;
       throw e;
     }
     for await (const entry of await opendir(base)) {

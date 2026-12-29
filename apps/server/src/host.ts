@@ -364,7 +364,8 @@ export class HostServer {
       ...this.projectMethods.mapped,
       ...samples.mapped,
       ...this.exec.mapped,
-      ...workspaceHandlers({ ...this.handlerHost, gitSandboxProbe: options.gitSandboxProbe }).mapped,
+      ...workspaceHandlers({ ...this.handlerHost, hostDir: this.hostDir, gitSandboxProbe: options.gitSandboxProbe })
+        .mapped,
       ...settings.mapped,
       ...profiles.mapped,
       ...graphHandlers(this.handlerHost).mapped,

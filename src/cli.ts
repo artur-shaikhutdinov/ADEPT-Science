@@ -691,19 +691,19 @@ async function runCommand(cmd: string, args: string[]) {
           version &&
           digest &&
           expected &&
-          (args.length === 6 || (args.length === 7 && args[6] === "builtin"))
+          (args.length === 6 || args.length === 7)
         ) {
           const { projectId } = await openProject(client, root);
           return await client.request("skill.pin", {
             projectId,
             requestId: randomUUID(),
-            pin: { sourceId: args[6] === "builtin" ? "builtin" : "project", skillId, version, digest },
+            pin: { sourceId: args[6] ?? "project", skillId, version, digest },
             expectedEventId: expected === "new" ? null : expected,
           });
         }
         throw new ServiceError(
           "INVALID_REQUEST",
-          "adept skill list|pins PROJECT, pin PROJECT ID VERSION SHA256 new|PREVIOUS_EVENT_ID [builtin], or units PROJECT PIN_EVENT_ID VALUE FROM TO",
+          "adept skill list|pins PROJECT, pin PROJECT ID VERSION SHA256 new|PREVIOUS_EVENT_ID [SOURCE_ID], or units PROJECT PIN_EVENT_ID VALUE FROM TO",
         );
       }
       case "notebook": {

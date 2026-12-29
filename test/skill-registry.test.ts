@@ -93,6 +93,49 @@ test("the pinned built-in calls Pint, records conflicts and cannot run a same-na
   await assert.rejects(send("skill.runUnits", { ...params, requestId: "project", pinEventId: replacement.eventId }));
   assert.deepEqual(await send("skill.runUnits", params), first);
 });
+test("local sources respect group membership, disconnection and pinned identity on collisions", async t => {
+  const { server, projectId, send, root } = await rpcHost(t, () => undefined);
+  const source = example(t).create("units");
+  const libraries = path.join(server.hostDir, "skills");
+  const connections = path.join(libraries, "connections.json");
+  fs.cpSync(source, path.join(libraries, "groups", "lab", "units"), { recursive: true });
+  fs.cpSync(source, path.join(libraries, "groups", "other", "units"), { recursive: true });
+  fs.cpSync(source, path.join(root, ".adept", "skills", "units"), { recursive: true });
+  fs.writeFileSync(
+    connections,
+    JSON.stringify({
+      groups: [
+        { id: "lab", projects: [projectId] },
+        { id: "other", projects: ["different"] },
+      ],
+    }),
+  );
+  const catalog = () => send("skill.list", { projectId });
+  const before = await catalog();
+  assert.deepEqual(
+    before.skills.map((s: { sourceId: string }) => s.sourceId),
+    ["builtin", "project", "group:lab"],
+  );
+  const { sourceId, skillId, version, digest } = before.skills[2];
+  const pin = { sourceId, skillId, version, digest };
+  const saved = await send("skill.pin", { projectId, requestId: "lab", pin, expectedEventId: null });
+  fs.cpSync(source, path.join(libraries, "personal", "units"), { recursive: true });
+  const all = await catalog();
+  assert.equal(all.skills.length, 4);
+  assert.equal(selectSkill("units", all.skills, { priority: ["personal"], allowCopy: false }, pin).state, "pinned");
+  fs.writeFileSync(connections, JSON.stringify({ groups: [] }));
+  const disconnected = await catalog();
+  assert.equal(
+    selectSkill("units", disconnected.skills, { priority: ["personal"], allowCopy: false }, pin).state,
+    "pinned-unavailable",
+  );
+  assert.deepEqual(await send("skill.pins", { projectId }), [saved]);
+  assert.ok(!JSON.stringify(saved).includes(server.hostDir));
+  await assert.rejects(send("skill.pin", { projectId, requestId: "substitute", pin, expectedEventId: saved.eventId }));
+  fs.writeFileSync(connections, JSON.stringify({ groups: [{ id: "../personal", projects: [projectId] }] }));
+  assert.equal((await catalog()).issues[0].name, "connections");
+});
+
 test("skill.list reads only the opened project's catalog and detects later edits", async t => {
   const { root, projectId, send } = await rpcHost(t, () => undefined);
   const initial = await send("skill.list", { projectId });

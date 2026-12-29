@@ -9,6 +9,7 @@ import { unsubscribe, type ProjectHost, type RpcHandlers } from "./shared.ts";
 
 export type WorkspaceHost = ProjectHost<"root" | "trusted" | "terminals" | "terminalSubs" | "project"> & {
   gitSandboxProbe?: () => GitSandboxProbeResult;
+  hostDir: string;
 };
 
 export function workspaceHandlers(host: WorkspaceHost) {
@@ -18,12 +19,15 @@ export function workspaceHandlers(host: WorkspaceHost) {
   });
   return {
     mapped: {
-      "skill.list": ({ projectId }) => skillCatalog(host.requireProject(projectId).root),
+      "skill.list": ({ projectId }) => {
+        const { root, project } = host.requireProject(projectId);
+        return skillCatalog(root, { hostDir: host.hostDir, projectId: project.projectId });
+      },
       "skill.pins": ({ projectId }) =>
         Array.from(currentSkillPins(host.requireProject(projectId).project.events).values()),
       "skill.pin": ({ projectId, requestId, ...change }) => {
         const { project, root } = host.requireProject(projectId);
-        return pinProjectSkill(project, root, requestId, change);
+        return pinProjectSkill(project, root, requestId, change, host.hostDir);
       },
       "workspace.files.list": ({ projectId, dir }) => {
         const rt = host.requireProject(projectId);

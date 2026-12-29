@@ -44,7 +44,6 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
   async function pin() {
     if (!revision || busy) return;
     const { sourceId, skillId, version, digest } = revision;
-    if (sourceId !== "project" && sourceId !== "builtin") return;
     setBusy(true);
     const result = await dispatch(
       ({ send }) =>

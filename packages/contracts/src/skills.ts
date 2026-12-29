@@ -26,7 +26,9 @@ export const skillPinSchema = z.strictObject({
 });
 export type SkillPin = z.infer<typeof skillPinSchema>;
 export const skillPinChangeSchema = z.strictObject({
-  pin: skillPinSchema.extend({ sourceId: z.enum(["project", "builtin"]) }),
+  pin: skillPinSchema.extend({
+    sourceId: z.string().regex(/^(?:project|builtin|personal|group:[a-z0-9][a-z0-9_-]{0,79})$/),
+  }),
   expectedEventId: z.uuid().nullable(),
 });
 export type SkillPinChange = z.infer<typeof skillPinChangeSchema>;
