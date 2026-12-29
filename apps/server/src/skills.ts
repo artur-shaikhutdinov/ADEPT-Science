@@ -1,4 +1,6 @@
-import { open, opendir, lstat, realpath } from "node:fs/promises";
+import { fetchSkillFiles } from "../../../packages/execution/src/skill-fetch.ts";
+import { replaceFile } from "../../../packages/storage/src/index.ts";
+import { open, readFile, mkdir, mkdtemp, rename, rm, opendir, lstat, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -88,6 +90,26 @@ export async function skillCatalog(root: string, local?: { hostDir: string; proj
     return catalog;
   }
   await include("personal", path.join(base, "personal"), true);
+  try {
+    const gitRoot = gitFolder(base, local.projectId);
+    const refs = await gitRefs(gitRoot);
+    for (const ref of refs) {
+      const folder = path.join(gitRoot, ref.commit);
+      const content = await scanLibrary(folder, budget, false);
+      if (content.issues.length || digest(canonical(content.skills)) !== ref.tree) {
+        catalog.issues.push({ name: ref.id, reason: "GIT_CACHE_CHANGED" });
+        continue;
+      }
+      for (const skill of content.skills)
+        catalog.skills.push({
+          ...skill,
+          sourceId: "git:" + ref.id + "@" + ref.commit,
+          libraryAllowsCopy: ref.allowCopy,
+        });
+    }
+  } catch (e) {
+    catalog.issues.push({ name: "git", reason: reason(e) });
+  }
   try {
     const bytes = await readResource(path.join(base, "connections.json"), { bytes: 65536 });
     const parsed = connections.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
@@ -371,7 +393,9 @@ export async function copyProjectSkill(
         ? path.join(await realpath(root), ".adept", "skills")
         : consent.sourceId === "personal"
           ? path.join(base, "personal")
-          : path.join(base, "groups", consent.sourceId.slice(6));
+          : consent.sourceId.startsWith("git:")
+            ? path.join(gitFolder(base, project.projectId), consent.sourceId.split("@")[1])
+            : path.join(base, "groups", consent.sourceId.slice(6));
     const snapshot = await inspect(
       path.join(folder, consent.skillId),
       consent.skillId,
@@ -388,4 +412,86 @@ export async function copyProjectSkill(
   }
   for (const bytes of capture.values()) project.put(bytes);
   return copyReceipt(project.commit({ type: "SkillCopied", requestId, data: { ...change, files: selected.files } }));
+}
+
+const gitRef = z.strictObject({
+  id: skillIdSchema,
+  commit: z.string().regex(/^[a-f0-9]{40}$/),
+  tree: z.string().regex(/^[a-f0-9]{64}$/),
+  allowCopy: z.boolean(),
+});
+const refsSchema = z.array(gitRef).max(32);
+const gitFolder = (base: string, projectId: string) => path.join(base, "git", digest(projectId));
+async function gitRefs(root: string) {
+  try {
+    const bytes = await readResource(path.join(root, "active.json"), { bytes: 65536 });
+    return refsSchema.parse(JSON.parse(bytes.toString("utf8")));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw e;
+  }
+}
+async function inspectGitTree(folder: string) {
+  const catalog = await scanLibrary(folder, { entries: MAX_ENTRIES, bytes: MAX_LIBRARY }, false);
+  if (!catalog.skills.length || catalog.issues.length) throw Error("Invalid Git skill tree");
+  return catalog.skills;
+}
+
+// The remote never enters the journal, the renderer, or the activation receipt.
+// Old commits stay addressable after an update. Activation does not change any pin.
+export async function previewGitSkills(
+  hostDir: string,
+  projectId: string,
+  id: string,
+  remote: string,
+  allowCopy = false,
+) {
+  skillIdSchema.parse(id);
+  const root = gitFolder(path.join(await realpath(hostDir), "skills"), projectId);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  await checkDirectory(root);
+  const stage = await mkdtemp(path.join(root, "fetch-"));
+  try {
+    const { commit, output } = await fetchSkillFiles(stage, remote);
+    const skills = await inspectGitTree(output);
+    const next = { id, commit, allowCopy, tree: digest(canonical(skills)) };
+    const refs = await gitRefs(root);
+    const previous = refs.find(r => r.id === id);
+    const before = previous ? await inspectGitTree(path.join(root, previous.commit)) : [];
+    const folder = path.join(root, commit);
+    try {
+      await rename(output, folder);
+    } catch (e) {
+      if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes(String((e as NodeJS.ErrnoException).code))) throw e;
+      if (digest(canonical(await inspectGitTree(folder))) !== next.tree) throw Error("Git cache mismatch");
+    }
+    const record = { next, base: digest(canonical(refs)) };
+    const reviewDigest = digest(canonical(record));
+    replaceFile(path.join(root, reviewDigest + ".json"), canonical(record), 0o600);
+    return { reviewDigest, next, previous, before, skills };
+  } finally {
+    await rm(stage, { recursive: true, force: true, maxRetries: 4 });
+  }
+}
+export async function activateGitSkills(hostDir: string, projectId: string, reviewDigest: string) {
+  if (!/^[a-f0-9]{64}$/.test(reviewDigest)) throw Error("Invalid review digest");
+  const root = gitFolder(path.join(await realpath(hostDir), "skills"), projectId);
+  await checkDirectory(root);
+  const lock = await open(path.join(root, "activate.lock"), "wx");
+  try {
+    const record = await readFile(path.join(root, reviewDigest + ".json"), "utf8");
+    if (digest(record) !== reviewDigest) throw Error("Review changed");
+    const { next, base } = z.strictObject({ next: gitRef, base: z.string() }).parse(JSON.parse(record));
+    const refs = await gitRefs(root);
+    if (digest(canonical(await inspectGitTree(path.join(root, next.commit)))) !== next.tree)
+      throw Error("Git cache changed");
+    if (refs.some(r => canonical(r) === canonical(next))) return next;
+    if (digest(canonical(refs)) !== base) throw Error("Library changed since preview");
+    const updated = refsSchema.parse([next, ...refs.filter(r => r.id !== next.id || r.commit !== next.commit)]);
+    replaceFile(path.join(root, "active.json"), canonical(updated), 0o600);
+    return next;
+  } finally {
+    await lock.close();
+    await rm(path.join(root, "activate.lock"));
+  }
 }

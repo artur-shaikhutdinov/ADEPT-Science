@@ -1,3 +1,4 @@
+import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
 import { installLean } from "../packages/execution/src/lean-install.ts";
 import { resolveHostDir } from "../packages/contracts/src/host-dir.ts";
 import { verifyPublication } from "../apps/server/src/publication.ts";
@@ -751,6 +752,14 @@ async function runCommand(cmd: string, args: string[]) {
           : await client.request("science.lean.check", { ...target, requestId: randomUUID() });
       }
       case "skill": {
+        if (args[0] === "fetch" && (args.length === 4 || (args.length === 5 && args[4] === "--allow-copy"))) {
+          const { projectId } = await openProject(client, args[1]);
+          return await previewGitSkills(resolveHostDir(), projectId, args[2], args[3], args.length === 5);
+        }
+        if (args[0] === "activate" && args.length === 3) {
+          const { projectId } = await openProject(client, args[1]);
+          return await activateGitSkills(resolveHostDir(), projectId, args[2]);
+        }
         const [action, root, skillId, version, digest, expected] = args;
         if ((action === "list" || action === "pins") && root && args.length === 2) {
           const { projectId } = await openProject(client, root);

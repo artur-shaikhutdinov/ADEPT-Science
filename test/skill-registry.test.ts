@@ -314,3 +314,71 @@ test("distribution requires library permission, an exact pin and project policy,
     project.close();
   }
 });
+
+test("Git skill preview is inert, commit-specific and cannot displace a reviewed method", async t => {
+  const { root, create } = example(t);
+  const { execFileSync } = await import("node:child_process");
+  const { skillCatalog, previewGitSkills, activateGitSkills } = await import("../apps/server/src/skills.ts");
+  const { libraryRemote } = await import("../packages/execution/src/skill-fetch.ts");
+  for (const bad of [
+    "http://host/project",
+    "https://user:secret@host/p",
+    "ext::command",
+    "ssh://-oProxyCommand/x",
+    "https://host/repo?secret",
+  ])
+    assert.throws(() => libraryRemote(bad));
+  assert.equal(libraryRemote("https://example.org/a/b.git"), "https");
+  assert.equal(libraryRemote("ssh://git@example.org:2222/a/b.git"), "ssh");
+  const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT git skills "));
+  t.after(() => fs.rmSync(hostDir, { recursive: true, force: true, maxRetries: 5 }));
+  const repo = path.join(hostDir, "library");
+  const folder = path.join(repo, "skills", "units");
+  fs.cpSync(create("units"), folder, { recursive: true });
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: repo,
+      windowsHide: true,
+      encoding: "utf8",
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(hostDir, "empty") },
+    }).trim();
+  git("init", "-q");
+  const commit = () => {
+    git("add", "skills");
+    git("-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit", "-qm", "method");
+    return git("rev-parse", "HEAD");
+  };
+  const p = new Project(root);
+  try {
+    const { projectId } = p;
+    const catalog = async () =>
+      (await skillCatalog(root, { hostDir, projectId })).skills.filter(s => s.sourceId.startsWith("git:"));
+    const head = commit();
+    const first = await previewGitSkills(hostDir, projectId, "lab", repo);
+    assert.equal(first.next.commit, head);
+    assert.deepEqual(await catalog(), []);
+    await activateGitSkills(hostDir, projectId, first.reviewDigest);
+    const { sourceId, skillId, version, digest } = (await catalog())[0];
+    assert.equal(sourceId, "git:lab@" + head);
+    const pin = { sourceId, skillId, version, digest };
+    await pinProjectSkill(p, root, "pin", { pin, expectedEventId: null }, hostDir);
+    fs.writeFileSync(path.join(folder, "SKILL.md"), "next");
+    const next = commit();
+    const second = await previewGitSkills(hostDir, projectId, "lab", repo);
+    assert.equal(second.previous?.commit, head);
+    assert.notEqual(second.before[0].digest, second.skills[0].digest);
+    assert.equal((await catalog()).length, 1);
+    await activateGitSkills(hostDir, projectId, second.reviewDigest);
+    assert.deepEqual(
+      (await catalog()).map(s => s.sourceId),
+      ["git:lab@" + next, sourceId],
+    );
+    assert.deepEqual(currentSkillPins(p.events).get("units")?.pin, pin);
+    fs.writeFileSync(path.join(folder, "manifest.json"), "{}");
+    commit();
+    await assert.rejects(previewGitSkills(hostDir, projectId, "lab", repo), /Invalid Git/);
+    assert.equal((await catalog()).length, 2);
+  } finally {
+    p.close();
+  }
+});
