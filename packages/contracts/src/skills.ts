@@ -25,6 +25,12 @@ export const skillPinSchema = z.strictObject({
   digest: sha256Schema,
 });
 export type SkillPin = z.infer<typeof skillPinSchema>;
+export const skillPinChangeSchema = z.strictObject({
+  pin: skillPinSchema.extend({ sourceId: z.literal("project") }),
+  expectedEventId: z.uuid().nullable(),
+});
+export type SkillPinChange = z.infer<typeof skillPinChangeSchema>;
+export type RecordedSkillPin = { pin: SkillPin; eventId: string; seq: number };
 export type SkillRevision = SkillPin & {
   manifest: SkillManifest;
   files: { path: string; digest: string; size: number }[];

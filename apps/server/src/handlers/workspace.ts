@@ -1,12 +1,13 @@
 // The files, git state and terminals of an open project: `workspace.*`, `terminal.*`.
 import { randomUUID } from "node:crypto";
-import { listProjectSkills } from "../skills.ts";
+import { listProjectSkills, pinProjectSkill } from "../skills.ts";
+import { currentSkillPins } from "../../../../packages/domain/src/skill-selection.ts";
 import type { TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
 import type { GitSandboxProbeResult } from "../../../../packages/execution/src/index.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "../workspace.ts";
 import { unsubscribe, type ProjectHost, type RpcHandlers } from "./shared.ts";
 
-export type WorkspaceHost = ProjectHost<"root" | "trusted" | "terminals" | "terminalSubs"> & {
+export type WorkspaceHost = ProjectHost<"root" | "trusted" | "terminals" | "terminalSubs" | "project"> & {
   gitSandboxProbe?: () => GitSandboxProbeResult;
 };
 
@@ -18,6 +19,12 @@ export function workspaceHandlers(host: WorkspaceHost) {
   return {
     mapped: {
       "skill.list": ({ projectId }) => listProjectSkills(host.requireProject(projectId).root),
+      "skill.pins": ({ projectId }) =>
+        Array.from(currentSkillPins(host.requireProject(projectId).project.events).values()),
+      "skill.pin": ({ projectId, requestId, ...change }) => {
+        const { project, root } = host.requireProject(projectId);
+        return pinProjectSkill(project, root, requestId, change);
+      },
       "workspace.files.list": ({ projectId, dir }) => {
         const rt = host.requireProject(projectId);
         return { files: listWorkspaceFiles(rt.root, dir ?? "") };

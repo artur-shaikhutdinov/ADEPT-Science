@@ -6,9 +6,24 @@ import {
   digest,
   skillIdSchema,
   skillManifestSchema,
+  ServiceError,
+  type SkillPinChange,
   type SkillCatalog,
   type SkillRevision,
 } from "../../../packages/contracts/src/index.ts";
+import type { Project } from "../../../packages/storage/src/index.ts";
+import { recordedSkillPin, sameRevision } from "../../../packages/domain/src/skill-selection.ts";
+
+// The pin records an identity only. It never grants permission to run or copy the method.
+export async function pinProjectSkill(project: Project, root: string, requestId: string, change: SkillPinChange) {
+  project.assertHealthy();
+  if (!project.hasRequest(requestId)) {
+    const catalog = await listProjectSkills(root);
+    if (!catalog.skills.some(skill => sameRevision(skill, change.pin)))
+      throw new ServiceError("CONFIG_CONFLICT", "Skill content changed or is unavailable. Review the catalog.");
+  }
+  return recordedSkillPin(project.commit({ type: "SkillPinned", requestId, data: change }));
+}
 
 class InvalidSkill extends Error {}
 const reason = (e: unknown) => (e instanceof InvalidSkill ? e.message : "UNREADABLE");

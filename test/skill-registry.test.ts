@@ -3,9 +3,64 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { listProjectSkills } from "../apps/server/src/skills.ts";
+import { listProjectSkills, pinProjectSkill } from "../apps/server/src/skills.ts";
+import { Project } from "../packages/storage/src/index.ts";
+import { currentSkillPins } from "../packages/domain/src/skill-selection.ts";
 import { rpcHost } from "./rpc-fixture.ts";
 import { selectSkill, allowSkillCopy } from "../packages/domain/src/skill-selection.ts";
+
+test("pinning is conditional, idempotent and recoverable without the library or index", async t => {
+  const { root, create } = example(t);
+  const project = new Project(root);
+  const dir = create("units");
+  const readPin = async () => {
+    const { sourceId, skillId, version, digest } = (await listProjectSkills(root)).skills[0];
+    assert.equal(sourceId, "project");
+    return { sourceId: "project" as const, skillId, version, digest };
+  };
+  const index = path.join(project.dir, "index.sqlite");
+  try {
+    const first = { pin: await readPin(), expectedEventId: null };
+    const receipt = await pinProjectSkill(project, root, "first", first);
+    fs.writeFileSync(path.join(dir, "SKILL.md"), "revised private source");
+    assert.deepEqual(await pinProjectSkill(project, root, "first", first), receipt);
+    await assert.rejects(pinProjectSkill(project, root, "changed", first), /unavailable/);
+    const next = { pin: await readPin(), expectedEventId: receipt.eventId };
+    await assert.rejects(pinProjectSkill(project, root, "first", next), /identity conflict/);
+    await assert.rejects(pinProjectSkill(project, root, "stale", { ...next, expectedEventId: null }), /pin changed/);
+    const updated = await pinProjectSkill(project, root, "next", next);
+    assert.equal(updated.seq, receipt.seq + 1);
+    assert.ok(!JSON.stringify(project.events).includes("revised private source"));
+    fs.renameSync(dir, path.join(root, "disconnected"));
+    project.close();
+    fs.unlinkSync(index);
+    const reopened = new Project(root);
+    try {
+      assert.deepEqual(currentSkillPins(reopened.events).get("units"), updated);
+      assert.deepEqual(await pinProjectSkill(reopened, root, "first", first), receipt);
+      assert.deepEqual((await listProjectSkills(root)).skills, []);
+      reopened.assertHealthy();
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    project.close();
+  }
+});
+
+test("skill.pin validates the reviewed identity and never accepts a path from RPC", async t => {
+  const { root, projectId, send } = await rpcHost(t, () => undefined);
+  const fixture = example(t);
+  fs.cpSync(fixture.create("units"), path.join(root, ".adept", "skills", "units"), { recursive: true });
+  const { skillId, version, digest, sourceId } = (await listProjectSkills(root)).skills[0];
+  const data = { projectId, requestId: "approve", pin: { skillId, version, digest, sourceId }, expectedEventId: null };
+  await assert.rejects(send("skill.pin", { ...data, root }));
+  await assert.rejects(send("skill.pin", { ...data, pin: { ...data.pin, digest: "0".repeat(64) } }));
+  assert.deepEqual(await send("skill.pins", { projectId }), []);
+  const receipt = await send("skill.pin", data);
+  assert.deepEqual(await send("skill.pin", data), receipt);
+  assert.deepEqual(await send("skill.pins", { projectId }), [receipt]);
+});
 
 test("skill.list reads only the opened project's catalog and detects later edits", async t => {
   const { root, projectId, send } = await rpcHost(t, () => undefined);

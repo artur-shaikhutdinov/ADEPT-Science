@@ -670,10 +670,24 @@ async function runCommand(cmd: string, args: string[]) {
         return await client.request("project.rerunVerify", { attemptId }, { projectId: opened.projectId });
       }
       case "skill": {
-        if (args[0] !== "list" || !args[1] || args.length !== 2)
-          throw new ServiceError("INVALID_REQUEST", "adept skill list PROJECT");
-        const { projectId } = await openProject(client, args[1]);
-        return await client.request("skill.list", {}, { projectId });
+        const [action, root, skillId, version, digest, expected] = args;
+        if ((action === "list" || action === "pins") && root && args.length === 2) {
+          const { projectId } = await openProject(client, root);
+          return await client.request(action === "list" ? "skill.list" : "skill.pins", {}, { projectId });
+        }
+        if (action === "pin" && root && skillId && version && digest && expected && args.length === 6) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("skill.pin", {
+            projectId,
+            requestId: randomUUID(),
+            pin: { sourceId: "project", skillId, version, digest },
+            expectedEventId: expected === "new" ? null : expected,
+          });
+        }
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          "adept skill list|pins PROJECT or adept skill pin PROJECT ID VERSION SHA256 new|PREVIOUS_EVENT_ID",
+        );
       }
       case "notebook": {
         return await client.request("project.notebook");

@@ -1,4 +1,21 @@
 import type { SkillPin, SkillRevision } from "../../contracts/src/browser.ts";
+import { skillPinChangeSchema, type EventRecord, type RecordedSkillPin } from "../../contracts/src/browser.ts";
+
+export function recordedSkillPin(event: EventRecord): RecordedSkillPin {
+  if (event.type !== "SkillPinned") throw new Error("Expected SkillPinned");
+  const { pin } = skillPinChangeSchema.parse(event.data);
+  return { pin, eventId: event.eventId, seq: event.seq };
+}
+
+export function currentSkillPins(events: readonly EventRecord[]) {
+  const pins = new Map<string, RecordedSkillPin>();
+  for (const event of events) {
+    if (event.type !== "SkillPinned") continue;
+    const record = recordedSkillPin(event);
+    pins.set(record.pin.skillId, record);
+  }
+  return pins;
+}
 
 export interface SkillPolicy {
   priority: readonly string[];

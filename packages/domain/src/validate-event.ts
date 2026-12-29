@@ -13,6 +13,7 @@ import {
   reproducibilityVerificationSchema,
   resultManifestV2Schema,
   ServiceError,
+  skillPinChangeSchema,
   validatePermissionMode,
   verificationCheckSchema,
   type Command,
@@ -22,6 +23,7 @@ import {
   type ResultManifest,
 } from "../../contracts/src/index.ts";
 import { enforcePermissionCeiling } from "./permissions.ts";
+import { recordedSkillPin, sameRevision } from "./skill-selection.ts";
 import { evaluateCandidateEligibility } from "./review.ts";
 import type { ProjectState } from "./state.ts";
 
@@ -46,6 +48,19 @@ export function eventSchemaOf(state: ProjectState, { type, data }: Pick<Command,
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   switch (e.type) {
+    case "SkillPinned": {
+      const change = skillPinChangeSchema.safeParse(d);
+      if (!change.success) throw new ServiceError("INVALID_REQUEST", "Invalid skill pin");
+      const { pin, expectedEventId } = change.data;
+      const prior = state.events.findLast(
+        event => event.type === "SkillPinned" && recordedSkillPin(event).pin.skillId === pin.skillId,
+      );
+      if ((prior?.eventId ?? null) !== expectedEventId)
+        throw new ServiceError("CONFIG_CONFLICT", "Skill pin changed. Review the current selection.");
+      if (prior && sameRevision(recordedSkillPin(prior).pin, pin))
+        throw new ServiceError("CONFIG_CONFLICT", "This skill revision is already pinned.");
+      break;
+    }
     case "TargetChanged":
       break;
     case "BindingTargetChanged": {

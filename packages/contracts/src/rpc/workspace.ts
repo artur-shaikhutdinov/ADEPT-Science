@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { skillPinChangeSchema, type RecordedSkillPin } from "../skills.ts";
 import type {
   SkillCatalog,
   TerminalReplay,
@@ -14,6 +15,14 @@ import { returns, optional, text, requiredText, numeric, projectId, unsubscribe 
 const terminalId = z.string({ error: "terminalId is required" });
 
 export const workspaceMethods = {
+  "skill.pins": returns<RecordedSkillPin[]>()({
+    params: z.strictObject({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "skill.pin": returns<RecordedSkillPin>()({
+    params: skillPinChangeSchema.extend({ projectId, requestId: requiredText("requestId").pipe(z.string().max(160)) }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
   "skill.list": returns<SkillCatalog>()({
     params: z.strictObject({ projectId }),
     errors: ["PROJECT_NOT_OPEN"],
