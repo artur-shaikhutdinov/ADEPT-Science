@@ -146,7 +146,10 @@ test("FUN-04: the window does not show the notebook trace that ships with the ap
     .filter(file => /project\.notebook|fixtures\//.test(fs.readFileSync(path.join(src, file), "utf8")));
   assert.deepEqual(asks, []);
   const inspector = fs.readFileSync(path.join(src, "components/RightInspector.tsx"), "utf8");
-  assert.match(inspector, /props\.tab === "notebook" && \(\s*<section [^>]*data-testid="notebook-empty"/);
+  assert.match(inspector, /props\.tab === "notebook" && <NotebookInspection key=\{summaryProjectId\}/);
+  const preview = fs.readFileSync(path.join(src, "components/NotebookInspection.tsx"), "utf8");
+  assert.match(preview, /data-testid=\{view \? "notebook-inspection" : "notebook-empty"\}/);
+  assert.doesNotMatch(preview, /dangerouslySetInnerHTML|\.innerHTML|<iframe/);
 });
 
 test("UX-04: inspector tabs take their accessible name from the visible label, not a longer aria-label", () => {

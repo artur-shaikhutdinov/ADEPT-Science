@@ -461,6 +461,11 @@ try {
     const nbState = await win.state(s => s.notebookEmpty, "Notebook Trace is empty");
     assert.match(nbState.notebookEmpty, /^No notebook trace/);
     assert.doesNotMatch(nbState.inspectorText, /k=9|k=4|fixture/i);
+    const preview = await win.run("previewNotebook");
+    assert.match(preview.first, /unknown provenance/);
+    assert.match(preview.first, /result=42/);
+    assert.equal(preview.image, false);
+    assert.match(preview.second, /second cell/);
     record("pr-b2-graph-diff-notebook", {
       nonGitSeparated: nonGitDiff.hasNotGitPill,
       notebookEmpty: nbState.notebookEmpty,

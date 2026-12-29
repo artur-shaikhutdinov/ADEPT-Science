@@ -689,6 +689,34 @@ async function drive() {
           (await win.webContents.capturePage()).toPNG(),
         );
         response = {};
+      } else if (parsed.action === "previewNotebook") {
+        response = await win.webContents.executeJavaScript(`(async () => {
+          const input = document.querySelector('[data-testid="notebook-empty"] input[type=file]');
+          const transfer = new DataTransfer();
+          const source = JSON.stringify({
+            nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [
+              { id: 'a', cell_type: 'code', metadata: { trusted: true }, execution_count: 1,
+                source: 'print(42)', outputs: [{ output_type: 'display_data', metadata: {},
+                  data: { 'text/plain': 'result=42', 'text/html': '<img id="unexpected-notebook-image">' } }] },
+              { id: 'b', cell_type: 'markdown', metadata: {}, source: 'second cell' }
+            ]
+          });
+          transfer.items.add(new File([source], 'sample.ipynb'));
+          input.files = transfer.files;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          for (let i = 0; i < 100; i++) {
+            const card = document.querySelector('[data-testid="notebook-inspection"]');
+            if (card) {
+              const first = card.textContent;
+              const image = Boolean(card.querySelector('img'));
+              card.querySelector('button[aria-label="Next cell"]').click();
+              await new Promise(resolve => setTimeout(resolve, 50));
+              return { first, image, second: card.textContent };
+            }
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          throw new Error('Notebook preview did not open');
+        })()`);
       } else if (parsed.action === "legacyStorage") {
         // What the storage migration (#49) copied: localStorage keys and outbox entries visible at this origin.
         response = await win.webContents.executeJavaScript(`(async (keys) => {

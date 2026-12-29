@@ -1,4 +1,5 @@
 import { Papers } from "./Papers.tsx";
+import { NotebookInspection } from "./NotebookInspection.tsx";
 import { BookOpenText } from "lucide-react";
 import { Compact, Context, ContextInspector } from "./ScientificWorkspace.tsx";
 import { Catalog, EvidenceData } from "./DataTableViewer/Workbench.tsx";
@@ -1231,14 +1232,7 @@ export function RightInspector(props: Props) {
           </div>
         )}
 
-        {props.tab === "notebook" && (
-          <section className="attempt-card" data-testid="notebook-empty">
-            <strong>{t("inspector.notebookEmpty")}</strong>
-            <div className="muted" style={{ fontSize: 12.5 }}>
-              {t("inspector.notebookEmptyDesc")}
-            </div>
-          </section>
-        )}
+        {props.tab === "notebook" && <NotebookInspection key={summaryProjectId} locale={props.locale} />}
       </div>
     </aside>
   );
