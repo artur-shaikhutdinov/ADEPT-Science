@@ -334,6 +334,7 @@ function PythonBatch({
   current: number;
 }) {
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
+  const [engine, setEngine] = React.useState<"python" | "lean4">("python");
   const [rows, setRows] = React.useState<NotebookRun[]>([]);
   const [selected, setSelected] = React.useState<string>();
   const [result, show] = React.useState<NotebookRun>();
@@ -389,7 +390,7 @@ function PythonBatch({
     wait(true);
     fail(false);
     try {
-      const item = await rpc("notebook.run", { versionId, requestId: crypto.randomUUID(), positions: batch });
+      const item = await rpc("notebook.run", { versionId, engine, requestId: crypto.randomUUID(), positions: batch });
       setRows(old => [item, ...old]);
       setSelected(item.runId);
     } catch {
@@ -402,9 +403,20 @@ function PythonBatch({
   return (
     <details>
       <summary>
-        {t("notebook.python")} {running ? "…" : ""}
+        {t("notebook.execute")} {running ? "…" : ""}
       </summary>
-      <p>{t("notebook.clean")}</p>
+      <label>
+        {t("notebook.engine")}
+        <select
+          value={engine}
+          disabled={busy || !!running}
+          onChange={e => setEngine(e.target.value === "lean4" ? "lean4" : "python")}
+        >
+          <option value="python">{t("notebook.python")}</option>
+          <option value="lean4">Lean 4</option>
+        </select>
+      </label>
+      <p>{t(engine === "lean4" ? "notebook.leanClean" : "notebook.clean")}</p>
       <fieldset disabled={busy || !!running} style={{ border: 0, padding: 0, minWidth: 0 }}>
         <button disabled={!positions.includes(current)} onClick={() => void run([current])}>
           {t("notebook.single")}
@@ -430,7 +442,8 @@ function PythonBatch({
         >
           {rows.map(row => (
             <option key={row.runId} value={row.runId}>
-              {row.runId.slice(0, 8)} · {t(("notebook." + row.outcome) as Parameters<typeof translate>[1])}
+              {row.engine === "lean4" ? "Lean 4" : "Python"} · {row.runId.slice(0, 8)} ·{" "}
+              {t(("notebook." + row.outcome) as Parameters<typeof translate>[1])}
             </option>
           ))}
         </select>

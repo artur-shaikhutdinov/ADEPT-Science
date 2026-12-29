@@ -115,6 +115,7 @@ export function editNotebook(
 }
 
 export const batchSchema = z.strictObject({
+  engine: z.enum(["python", "lean4"]).optional(),
   versionId: z.uuid(),
   positions: z
     .array(z.number().int().nonnegative())

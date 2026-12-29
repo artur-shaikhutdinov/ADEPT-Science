@@ -1,3 +1,6 @@
+import path from "node:path";
+import fs from "node:fs";
+import { runLeanCells } from "../../../packages/execution/src/lean.ts";
 import { kernelProfile } from "../../../packages/execution/src/kernel-install.ts";
 
 import { runPythonCells } from "../../../packages/execution/src/python-cells.ts";
@@ -79,12 +82,27 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
     if (cells[i]?.kind !== "code") throw new ServiceError("INVALID_REQUEST", "Expected a code cell");
     return cells[i].source;
   });
-  let runtime: ReturnType<typeof kernelProfile>;
-  try {
-    runtime = kernelProfile(hostDir);
-  } catch {
-    throw new ServiceError("INVALID_REQUEST", "Missing or invalid ipykernel environment");
-  }
+  let execute: (signal: AbortSignal) => ReturnType<typeof runPythonCells> | ReturnType<typeof runLeanCells>;
+  if (batch.engine === "lean4") {
+    const version = "4.37.1",
+      prefix = path.join(hostDir, "toolchains", "lean-" + version);
+    if (Buffer.byteLength(sources.join("\n")) > 1024 * 1024)
+      throw new ServiceError("INVALID_REQUEST", "Lean input exceeds 1 MiB");
+    let executableSha256;
+    try {
+      executableSha256 = fs.readFileSync(path.join(prefix, "lean.sha256"), "utf8").trim();
+    } catch {
+      throw new ServiceError("INVALID_REQUEST", "Lean 4.37.1 unavailable");
+    }
+    const runtime = { prefix, version, executableSha256 };
+    execute = signal => runLeanCells(runtime, hostDir, sources, signal);
+  } else
+    try {
+      const runtime = kernelProfile(hostDir);
+      execute = signal => runPythonCells(hostDir, runtime, sources, signal);
+    } catch {
+      throw new ServiceError("INVALID_REQUEST", "Missing or invalid ipykernel environment");
+    }
   const runId = p.commit({ type: "NotebookBatchStarted", requestId, data: batch }).eventId;
   const job: Active = { runId, controller: new AbortController(), finished: Promise.resolve(), detached: false };
   runs.set(p, job);
@@ -92,7 +110,7 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
     let outcome: "failed" | "completed" | "cancelled" = "failed";
     let reportDigest: string | undefined;
     try {
-      const result = await runPythonCells(hostDir, runtime, sources, job.controller.signal);
+      const result = await execute(job.controller.signal);
       if (job.detached) return;
       job.controller.signal.throwIfAborted();
       const text = result.rows

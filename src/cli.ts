@@ -12,6 +12,10 @@ import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import type { RpcParams } from "../apps/server/src/rpc-params.ts";
 import {
+  notebookLimit,
+  notebookChunk,
+  digest,
+  inspectNotebook,
   validateEnvRef,
   type CitationCheck,
   type CustomAcpProfileInput,
@@ -821,7 +825,83 @@ async function runCommand(cmd: string, args: string[]) {
         );
       }
       case "notebook": {
-        return await client.request("project.notebook");
+        if (!args.length) return await client.request("project.notebook");
+        const [action, root, versionId, option, ...rest] = args;
+        if (!root)
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "adept notebook import|export|history|run|runs|result|cancel PROJECT ...",
+          );
+        const { projectId } = await openProject(client, root);
+        if (action === "history" && !versionId) return await client.request("notebook.history", { projectId });
+        if (action === "cancel" && versionId && !option)
+          return await client.request("notebook.cancel", { projectId, runId: versionId });
+        if (action === "runs" && versionId && !option)
+          return await client.request("notebook.runs", { projectId, versionId });
+        if (action === "result" && versionId && option && !rest.length)
+          return await client.request("notebook.result", { projectId, versionId, runId: option });
+        if (
+          action === "run" &&
+          versionId &&
+          (option === "python" || option === "lean4") &&
+          rest.length &&
+          rest.every(v => /^[1-9][0-9]*$/.test(v))
+        ) {
+          return await client.request("notebook.run", {
+            projectId,
+            versionId,
+            engine: option,
+            positions: rest.map(n => Number(n) - 1),
+            requestId: randomUUID(),
+          });
+        }
+        if (action === "import" && versionId && !option) {
+          const file = path.resolve(versionId);
+          const info = fs.statSync(file);
+          if (!info.isFile() || info.size > notebookLimit)
+            throw new ServiceError("INVALID_REQUEST", "Expected a notebook up to 16 MiB");
+          const bytes = fs.readFileSync(file);
+          inspectNotebook(bytes);
+          const uploadId = randomUUID();
+          try {
+            for (let offset = 0; offset < bytes.length; offset += notebookChunk)
+              await client.request("notebook.upload", {
+                projectId,
+                uploadId,
+                offset,
+                base64: bytes.subarray(offset, offset + notebookChunk).toString("base64"),
+              });
+            return await client.request("notebook.save", {
+              projectId,
+              uploadId,
+              requestId: randomUUID(),
+              notebookId: randomUUID(),
+              name: path.basename(file),
+              size: bytes.length,
+              digest: digest(bytes),
+              previous: null,
+            });
+          } finally {
+            await client.request("notebook.discard", { projectId, uploadId }).catch(() => {});
+          }
+        }
+        if (action === "export" && versionId && option && !rest.length) {
+          const version = (await client.request("notebook.history", { projectId })).find(v => v.eventId === versionId);
+          if (!version) throw new ServiceError("INVALID_REQUEST", "Unknown notebook version");
+          const bytes = Buffer.alloc(version.size);
+          for (let offset = 0; offset < version.size; offset += notebookChunk)
+            Buffer.from(
+              await client.request("notebook.read", { projectId, eventId: versionId, offset }),
+              "base64",
+            ).copy(bytes, offset);
+          if (digest(bytes) !== version.digest) throw new ServiceError("CORRUPT_STORE", "Notebook digest mismatch");
+          fs.writeFileSync(path.resolve(option), bytes, { flag: "wx" });
+          return version;
+        }
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          "Expected notebook command. For execution use run PROJECT VERSION python|lean4 CELL_NUMBER ...",
+        );
       }
       case "export": {
         const [root, dest] = args;

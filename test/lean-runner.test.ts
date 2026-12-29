@@ -3,7 +3,7 @@ import { test } from "node:test";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
-import { checkLeanFile, parseLeanAudit } from "../packages/execution/src/lean.ts";
+import { runLeanCells, checkLeanFile, parseLeanAudit } from "../packages/execution/src/lean.ts";
 
 test("Lean audit requires exact declaration, unique compiler reports and positions", () => {
   const message = (data: string, line: number) =>
@@ -51,6 +51,17 @@ test(
           { prefix: prefix!, executableSha256: executableSha256!, version: "4.37.1" },
           { source, theorem: "target", stagingRoot, signal, timeoutMs },
         );
+      const cells = (sources: string[]) =>
+        runLeanCells({ prefix: prefix!, executableSha256: executableSha256!, version: "4.37.1" }, stagingRoot, sources);
+      const pass = await cells(["def n : Nat := 40", "#eval n+2"]);
+      assert.equal(pass.status, "unchecked");
+      assert.equal(pass.rows[1].status, "ok");
+      assert.match(pass.rows[1].outputs[0].text, /^1:.*42/);
+      const broken = await cells(["def n : Nat := 40", "theorem bad : n = 1 := rfl"]);
+      assert.equal(broken.rows[1].status, "error");
+      assert.match(broken.rows[1].outputs[0].text, /^1:/);
+      const admitted = await cells(["theorem admitted : False := by sorry"]);
+      assert.equal(admitted.rows[0].status, "error");
       const good = "theorem target : 1 = 1 := rfl";
       const first = await run(good);
       assert.equal(first.status, "verified", JSON.stringify(first));

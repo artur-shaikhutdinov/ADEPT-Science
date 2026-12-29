@@ -66,14 +66,13 @@ export function parseLeanAudit(stdout: string, theorem: string, line: number) {
 
 // A host-supplied private installation. This type is deliberately absent from the public RPC.
 export type LeanInstallation = { prefix: string; version: string; executableSha256: string };
-export async function checkLeanFile(
+async function compileLean(
   installation: LeanInstallation,
-  opts: { source: string; theorem: string; stagingRoot: string; signal?: AbortSignal; timeoutMs?: number },
+  opts: { source: string; theorem?: string; stagingRoot: string; signal?: AbortSignal; timeoutMs?: number },
 ) {
   opts.signal?.throwIfAborted();
   if (
-    !name.test(opts.theorem) ||
-    opts.theorem.length > 256 ||
+    (opts.theorem !== undefined && (!name.test(opts.theorem) || opts.theorem.length > 256)) ||
     Buffer.byteLength(opts.source) > 1024 * 1024 ||
     opts.source.includes("\0")
   )
@@ -106,7 +105,7 @@ export async function checkLeanFile(
     const entrypointLogical = "Proof.lean";
     fs.writeFileSync(
       path.join(attemptIn, entrypointLogical),
-      source + "#print " + opts.theorem + "\n#print axioms " + opts.theorem + "\n",
+      opts.theorem ? source + "#print " + opts.theorem + "\n#print axioms " + opts.theorem + "\n" : source,
     );
     const spec = prepareLeanSandbox(
       { attemptDir, attemptIn, attemptOut, attemptTmp, entrypointLogical, grant, scriptArgs: [] },
@@ -117,39 +116,111 @@ export async function checkLeanFile(
     const res = await executeSandboxedOnce(spec, grant, opts.signal);
     const error = sandboxedRunError(res);
     const stdout = res.stdout.toString("utf8");
-    const audit = error ? null : parseLeanAudit(stdout, opts.theorem, source.split("\n").length);
-    // Compiler messages from unrestricted metaprograms cannot certify themselves.
-    const plain =
-      source
-        .split("\n")
-        .some(s => s.startsWith("theorem " + opts.theorem + " : ") || s.startsWith("theorem " + opts.theorem + " (")) &&
-      opts.source
-        .split(/\r?\n/)
-        .every(
-          row =>
-            !row.trim() ||
-            /^(?:theorem|axiom) [A-Za-z_][A-Za-z0-9_]*(?: \([A-Za-z_]+ : (?:Nat|Int|Bool)\))* : [A-Za-z0-9 =+()*]+(?::= (?:by )?(?:exact )?[A-Za-z_][A-Za-z0-9_]*)?$/.test(
-              row,
-            ),
-        );
-    const status =
-      !audit || audit.unapprovedAxioms.length || audit.sorryCount ? "blocked" : plain ? "verified" : "unchecked";
     return {
-      status,
       error,
       exitCode: res.exitCode,
       elapsedMs: Math.round(performance.now() - start),
       sandbox: res.sandbox.driver,
       sourceDigest: digest(opts.source),
-      theorem: opts.theorem,
+
       leanVersion: installation.version,
       executableSha256: installation.executableSha256,
       allowedAxioms: [...allowed],
-      audit,
+
       stdout,
       stderr: res.stderr.toString("utf8"),
     };
   } finally {
     cleanupDirectory(attemptDir);
   }
+}
+
+export async function checkLeanFile(
+  installation: LeanInstallation,
+  opts: { source: string; theorem: string; stagingRoot: string; signal?: AbortSignal; timeoutMs?: number },
+) {
+  const result = await compileLean(installation, opts);
+  const { error, stdout } = result;
+  const source = opts.source.replace(/\r\n?/g, "\n") + "\n";
+  const audit = error ? null : parseLeanAudit(stdout, opts.theorem, source.split("\n").length);
+  // Compiler messages from unrestricted metaprograms cannot certify themselves.
+  const plain =
+    source
+      .split("\n")
+      .some(s => s.startsWith("theorem " + opts.theorem + " : ") || s.startsWith("theorem " + opts.theorem + " (")) &&
+    opts.source
+      .split(/\r?\n/)
+      .every(
+        row =>
+          !row.trim() ||
+          /^(?:theorem|axiom) [A-Za-z_][A-Za-z0-9_]*(?: \([A-Za-z_]+ : (?:Nat|Int|Bool)\))* : [A-Za-z0-9 =+()*]+(?::= (?:by )?(?:exact )?[A-Za-z_][A-Za-z0-9_]*)?$/.test(
+            row,
+          ),
+      );
+  const status =
+    !audit || audit.unapprovedAxioms.length || audit.sorryCount ? "blocked" : plain ? "verified" : "unchecked";
+
+  return { ...result, status, theorem: opts.theorem, audit };
+}
+
+// Compile the explicit selection once. Positions in the combined source are
+// translated back to cell-local lines. This trace never certifies a proof.
+export async function runLeanCells(
+  installation: LeanInstallation,
+  stagingRoot: string,
+  sources: string[],
+  signal?: AbortSignal,
+) {
+  const normalized = sources.map(s => s.replace(/\r\n?/g, "\n"));
+  const source = normalized.join("\n");
+  const result = await compileLean(installation, { source, stagingRoot, signal });
+  let next = 1;
+  const rows = normalized.map((text, i) => {
+    const line = next;
+    next += text.split("\n").length;
+    return {
+      line,
+      message: "lean/" + i,
+      status: "ok" as "ok" | "error",
+      outputs: [] as Array<{ output_type: "stream"; name: "stdout" | "stderr"; text: string }>,
+    };
+  });
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    let m;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      m = null;
+    }
+    const pos = m?.pos?.line;
+    const row = (Number.isInteger(pos) ? rows.findLast(r => r.line <= pos) : undefined) ?? rows[0];
+    const failure = m?.severity === "error" || m?.kind === "hasSorry";
+    if (failure) row.status = "error";
+    const message =
+      typeof m?.data === "string" && Number.isInteger(pos)
+        ? pos - row.line + 1 + ":" + (m.pos.column ?? 0) + " " + m.severity + " " + m.data
+        : line;
+    row.outputs.push({ output_type: "stream", name: failure ? "stderr" : "stdout", text: message + "\n" });
+  }
+  if (result.error || result.exitCode !== 0) {
+    const row = rows.find(r => r.status === "error") ?? rows[rows.length - 1];
+    row.status = "error";
+    row.outputs.push({
+      output_type: "stream",
+      name: "stderr",
+      text: [result.error, result.stderr].filter(Boolean).join("\n"),
+    });
+  }
+  return {
+    rows,
+    engine: "lean4",
+    status: "unchecked",
+    elapsedMs: result.elapsedMs,
+    executableDigest: result.executableSha256,
+    leanVersion: result.leanVersion,
+    sourceDigest: result.sourceDigest,
+    sandbox: result.sandbox,
+    exitCode: result.exitCode,
+  };
 }

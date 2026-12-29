@@ -1,4 +1,7 @@
 {
+  "notebook.execute": "Run isolated cells",
+  "notebook.engine": "Engine",
+  "notebook.leanClean": "Selected cells compile together once. Diagnostics refer to lines within each cell. Compilation alone does not certify a proof.",
   "branches.undoGit": "Roll back interrupted transfer",
   "branches.finishGit": "Complete interrupted transfer",
   "branches.reviewGit": "Review Git changes",
@@ -201,7 +204,7 @@
   "notebook.single": "Current cell",
   "notebook.prefix": "Through current cell",
   "notebook.all": "All code cells",
-  "notebook.runError": "Check project trust, the ipykernel environment and the host connection.",
+  "notebook.runError": "Check project trust, the selected environment and the host connection.",
   "notebook.runs": "Execution history",
   "notebook.running": "Running",
   "notebook.completed": "Completed",
