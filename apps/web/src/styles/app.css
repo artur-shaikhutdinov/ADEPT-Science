@@ -1125,6 +1125,8 @@ html:not([data-focus="pointer"]) .composer-island:has(textarea:focus-visible) {
 }
 
 .actions-popover {
+  max-height: min(55vh, 440px);
+  overflow-y: auto;
   position: absolute;
   bottom: calc(100% + 8px);
   left: 0;

@@ -353,6 +353,17 @@ try {
       terminalOk: termState.terminalText.includes("V05_TERMINAL_OK"),
     });
 
+    await win.run("click", "btn-scientific-actions");
+    await win.run("click", "open-skills");
+    await win.state(s => s.skillPinReady && !s.skillRunReady, "Review the built-in method before use");
+    await win.run("click", "skill-pin");
+    await win.state(s => s.skillRunReady && !s.skillOutput, "Pinning alone does not run a skill");
+    await win.run("click", "skill-run");
+    const units = await win.state(s => s.skillOutput.includes("1.25 meter"), "Convert 125 cm to metres");
+    await win.run("key", "Escape");
+    await win.state(s => !s.skillDialog, "Close skill inspection");
+    record("skill-dimensions", { output: units.skillOutput });
+
     // 4. Open isolated oscillator sample + run SymPy CAS & Pint SI checks via Composer Scientific Actions popover.
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");

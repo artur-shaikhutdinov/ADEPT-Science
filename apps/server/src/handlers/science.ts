@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { runUnitSkill } from "../skills.ts";
 import {
   assertManifestV2ProvenanceInvariants,
   canonical,
@@ -355,6 +356,8 @@ export function scienceHandlers(host: ScienceHost) {
               ...(p.assumptions ? { assumptions: p.assumptions } : {}),
             }),
       "science.units.check": p => host.science.checkUnits(p),
+      "skill.runUnits": ({ projectId, requestId, ...params }) =>
+        runUnitSkill(host.requireProject(projectId).project, requestId, params, p => host.science.checkUnits(p)),
       "science.oscillator.editStiffness": ({ projectId, requestId, expectedTarget, stiffnessNm }) => {
         const project = host.requireProject(projectId).project;
         if (!requestId)

@@ -2,6 +2,7 @@ import React from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { InboxItem } from "../../../../packages/contracts/src/browser.ts";
 import { CenterStage } from "../components/CenterStage.tsx";
+import { SkillDialog } from "../components/SkillDialog.tsx";
 import type { Composer } from "../hooks/useComposer.ts";
 import { useOpenProject } from "../hooks/useOpenProject.ts";
 import type { Preferences } from "../hooks/usePreferences.ts";
@@ -35,6 +36,8 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
   const { agents, dispatch, navigation, needsYou, t } = commands;
   const { locale, agentLang, manuscriptLang } = preferences;
   const { activeProjectId, slice, activeThreadId, activeThread } = useOpenProject();
+  const [skillProject, setSkillProject] = React.useState<string | null>(null);
+  React.useEffect(() => setSkillProject(null), [activeProjectId]);
   const { projects, recent: recentProjects, sampleOpening } = useProjectList();
   const { files, unsavedCards, queue, approvals: approvalHistory } = useProjectData(openData);
   const { summary } = useProjectData(useShallow(shownResults));
@@ -102,89 +105,95 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
     });
 
   return (
-    <CenterStage
-      openImport={openImport}
-      locale={locale}
-      projects={projects}
-      recentProjects={recentProjects}
-      activeProjectId={activeProjectId}
-      harnesses={harnesses}
-      probeMap={probeMap}
-      modelsByProfile={modelsByProfile}
-      loadingProfileId={loadingProfileId}
-      selectedHarness={composer.selectedHarness}
-      reviewerHarness={reviewerHarness}
-      modelPin={composer.modelPin}
-      reasoning={composer.reasoning}
-      speed={composer.speed}
-      mode={composer.mode}
-      permissionMode={composer.permissionMode}
-      maxPermissionCeiling={composer.permissionCeiling}
-      planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
-      agreePlanFirst={composer.agreePlanFirst}
-      onToggleAgreePlanFirst={composer.setAgreePlanFirst}
-      prompt={composer.prompt}
-      draftStash={slice?.draftStash ?? []}
-      promptHistory={slice?.promptHistory ?? []}
-      attempts={summary?.attempts ?? []}
-      bindingId={summary?.bindingId ?? "oscillator.period"}
-      workspaceFiles={files}
-      searchOpen={threadSearchOpen}
-      searchQuery={threadSearchQuery}
-      sendingTurn={Boolean(
-        activeProjectId && activeThreadId && activeTurnsByThread[makeThreadKey(activeProjectId, activeThreadId)],
+    <>
+      {skillProject && skillProject === activeProjectId && (
+        <SkillDialog projectId={skillProject} locale={locale} dispatch={dispatch} close={() => setSkillProject(null)} />
       )}
-      followUp={followUp}
-      busy={busy}
-      sampleOpening={sampleOpening}
-      connected={connected}
-      openModelPickerSeq={composer.modelPickerSeq}
-      items={activeThread?.items ?? unsavedCards}
-      waiting={waiting}
-      loading={wasInProject && Boolean(activeProjectId) && !slice?.loaded}
-      approvals={activeThreadApprovals}
-      approvalBusy={activeApprovalBusy}
-      onDecideApproval={(approvalId, decision) => {
-        if (activeProjectId) void needsYou.decide(activeProjectId, approvalId, decision);
-      }}
-      onSelectProject={pid => void commands.projects.select(pid)}
-      onOpenProject={() => void commands.projects.openFolder()}
-      onOpenRecent={entry => void commands.projects.openRecent(entry)}
-      onCreateThread={() => void dispatch(command => createChat(command, t("threads.new")))}
-      onOpenSampleProject={() => void commands.projects.openOscillator()}
-      onLoadModels={agents.loadModels}
-      onSelectModel={composer.selectModel}
-      onSelectReviewerHarness={id => setAgents({ reviewerHarness: id })}
-      onChangeReasoning={composer.changeReasoning}
-      onChangeSpeed={composer.changeSpeed}
-      onChangeMode={composer.setMode}
-      onChangePermissionMode={composer.choosePermission}
-      onChangePrompt={composer.setPrompt}
-      onStashDraft={composer.stashDraft}
-      onRestoreDraft={composer.restoreDraft}
-      onChangeSearchQuery={setThreadSearchQuery}
-      onCloseSearch={() => {
-        setThreadSearchOpen(false);
-        setThreadSearchQuery("");
-      }}
-      onSendTurn={() => void turns.send()}
-      onQueueTurn={() => void turns.followUp("queue")}
-      onSteerTurn={() => void turns.followUp("steer")}
-      onCancelTurn={() => void turns.cancel()}
-      onUnqueueTurn={item => void turns.unqueue(item)}
-      onRetryTurn={ctx => void turns.retry(ctx)}
-      onSwitchModel={composer.openModelPicker}
-      onApprovePlan={planId => void turns.approvePlan(planId)}
-      onRejectPlan={planId => void turns.rejectPlan(planId)}
-      onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
-      onQuickOscillator={() => void commands.projects.openOscillator()}
-      onQuickChecks={() => void commands.runQuickChecks()}
-      onQuickCrossReview={() => void openCrossReview(dispatch, t)}
-      onVerifyStore={() => void verifyStore()}
-      onOpenEvidence={id => {
-        setRightRailOpen(true);
-        void navigation.loadEvidence(activeProjectId, id);
-      }}
-    />
+      <CenterStage
+        openSkills={() => setSkillProject(activeProjectId)}
+        openImport={openImport}
+        locale={locale}
+        projects={projects}
+        recentProjects={recentProjects}
+        activeProjectId={activeProjectId}
+        harnesses={harnesses}
+        probeMap={probeMap}
+        modelsByProfile={modelsByProfile}
+        loadingProfileId={loadingProfileId}
+        selectedHarness={composer.selectedHarness}
+        reviewerHarness={reviewerHarness}
+        modelPin={composer.modelPin}
+        reasoning={composer.reasoning}
+        speed={composer.speed}
+        mode={composer.mode}
+        permissionMode={composer.permissionMode}
+        maxPermissionCeiling={composer.permissionCeiling}
+        planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
+        agreePlanFirst={composer.agreePlanFirst}
+        onToggleAgreePlanFirst={composer.setAgreePlanFirst}
+        prompt={composer.prompt}
+        draftStash={slice?.draftStash ?? []}
+        promptHistory={slice?.promptHistory ?? []}
+        attempts={summary?.attempts ?? []}
+        bindingId={summary?.bindingId ?? "oscillator.period"}
+        workspaceFiles={files}
+        searchOpen={threadSearchOpen}
+        searchQuery={threadSearchQuery}
+        sendingTurn={Boolean(
+          activeProjectId && activeThreadId && activeTurnsByThread[makeThreadKey(activeProjectId, activeThreadId)],
+        )}
+        followUp={followUp}
+        busy={busy}
+        sampleOpening={sampleOpening}
+        connected={connected}
+        openModelPickerSeq={composer.modelPickerSeq}
+        items={activeThread?.items ?? unsavedCards}
+        waiting={waiting}
+        loading={wasInProject && Boolean(activeProjectId) && !slice?.loaded}
+        approvals={activeThreadApprovals}
+        approvalBusy={activeApprovalBusy}
+        onDecideApproval={(approvalId, decision) => {
+          if (activeProjectId) void needsYou.decide(activeProjectId, approvalId, decision);
+        }}
+        onSelectProject={pid => void commands.projects.select(pid)}
+        onOpenProject={() => void commands.projects.openFolder()}
+        onOpenRecent={entry => void commands.projects.openRecent(entry)}
+        onCreateThread={() => void dispatch(command => createChat(command, t("threads.new")))}
+        onOpenSampleProject={() => void commands.projects.openOscillator()}
+        onLoadModels={agents.loadModels}
+        onSelectModel={composer.selectModel}
+        onSelectReviewerHarness={id => setAgents({ reviewerHarness: id })}
+        onChangeReasoning={composer.changeReasoning}
+        onChangeSpeed={composer.changeSpeed}
+        onChangeMode={composer.setMode}
+        onChangePermissionMode={composer.choosePermission}
+        onChangePrompt={composer.setPrompt}
+        onStashDraft={composer.stashDraft}
+        onRestoreDraft={composer.restoreDraft}
+        onChangeSearchQuery={setThreadSearchQuery}
+        onCloseSearch={() => {
+          setThreadSearchOpen(false);
+          setThreadSearchQuery("");
+        }}
+        onSendTurn={() => void turns.send()}
+        onQueueTurn={() => void turns.followUp("queue")}
+        onSteerTurn={() => void turns.followUp("steer")}
+        onCancelTurn={() => void turns.cancel()}
+        onUnqueueTurn={item => void turns.unqueue(item)}
+        onRetryTurn={ctx => void turns.retry(ctx)}
+        onSwitchModel={composer.openModelPicker}
+        onApprovePlan={planId => void turns.approvePlan(planId)}
+        onRejectPlan={planId => void turns.rejectPlan(planId)}
+        onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
+        onQuickOscillator={() => void commands.projects.openOscillator()}
+        onQuickChecks={() => void commands.runQuickChecks()}
+        onQuickCrossReview={() => void openCrossReview(dispatch, t)}
+        onVerifyStore={() => void verifyStore()}
+        onOpenEvidence={id => {
+          setRightRailOpen(true);
+          void navigation.loadEvidence(activeProjectId, id);
+        }}
+      />
+    </>
   );
 }

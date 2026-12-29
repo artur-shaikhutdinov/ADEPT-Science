@@ -1,6 +1,6 @@
 // The files, git state and terminals of an open project: `workspace.*`, `terminal.*`.
 import { randomUUID } from "node:crypto";
-import { listProjectSkills, pinProjectSkill } from "../skills.ts";
+import { skillCatalog, pinProjectSkill } from "../skills.ts";
 import { currentSkillPins } from "../../../../packages/domain/src/skill-selection.ts";
 import type { TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
 import type { GitSandboxProbeResult } from "../../../../packages/execution/src/index.ts";
@@ -18,7 +18,7 @@ export function workspaceHandlers(host: WorkspaceHost) {
   });
   return {
     mapped: {
-      "skill.list": ({ projectId }) => listProjectSkills(host.requireProject(projectId).root),
+      "skill.list": ({ projectId }) => skillCatalog(host.requireProject(projectId).root),
       "skill.pins": ({ projectId }) =>
         Array.from(currentSkillPins(host.requireProject(projectId).project.events).values()),
       "skill.pin": ({ projectId, requestId, ...change }) => {

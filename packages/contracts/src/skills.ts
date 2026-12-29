@@ -26,11 +26,31 @@ export const skillPinSchema = z.strictObject({
 });
 export type SkillPin = z.infer<typeof skillPinSchema>;
 export const skillPinChangeSchema = z.strictObject({
-  pin: skillPinSchema.extend({ sourceId: z.literal("project") }),
+  pin: skillPinSchema.extend({ sourceId: z.enum(["project", "builtin"]) }),
   expectedEventId: z.uuid().nullable(),
 });
 export type SkillPinChange = z.infer<typeof skillPinChangeSchema>;
 export type RecordedSkillPin = { pin: SkillPin; eventId: string; seq: number };
+export const unitSkillInputSchema = z.strictObject({
+  value: z.number().finite(),
+  fromUnit: z.string().trim().min(1).max(80),
+  toUnit: z.string().trim().min(1).max(80),
+});
+export const unitSkillRunSchema = z.strictObject({
+  pinEventId: z.uuid(),
+  input: unitSkillInputSchema,
+  result: z.discriminatedUnion("passed", [
+    z.strictObject({
+      passed: z.literal(true),
+      value: z.number().finite(),
+      unit: z.string(),
+      dimensionality: z.string(),
+    }),
+    z.strictObject({ passed: z.literal(false), error: z.string() }),
+  ]),
+});
+export type UnitSkillRun = z.infer<typeof unitSkillRunSchema>;
+export type UnitSkillReceipt = UnitSkillRun & { eventId: string; seq: number };
 export type SkillRevision = SkillPin & {
   manifest: SkillManifest;
   files: { path: string; digest: string; size: number }[];

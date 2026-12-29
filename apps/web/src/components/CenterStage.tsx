@@ -122,6 +122,7 @@ type Props = {
   onRejectPlan: (planId: string) => void;
   onRevisePlan: (planId: string, steps: Array<{ id: string; description: string }>, summary?: string) => void;
   openImport: () => void;
+  openSkills: () => void;
   onQuickOscillator: () => void;
   onQuickChecks: () => void;
   onQuickCrossReview: () => void;
@@ -932,6 +933,7 @@ export function CenterStage(props: Props) {
       )}
 
       <ComposerIsland
+        openSkills={props.activeProjectId ? props.openSkills : undefined}
         openImport={props.openImport}
         locale={props.locale}
         textareaRef={textareaRef}

@@ -14,6 +14,7 @@ import {
   resultManifestV2Schema,
   ServiceError,
   skillPinChangeSchema,
+  unitSkillRunSchema,
   validatePermissionMode,
   verificationCheckSchema,
   type Command,
@@ -48,6 +49,16 @@ export function eventSchemaOf(state: ProjectState, { type, data }: Pick<Command,
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   switch (e.type) {
+    case "UnitSkillChecked": {
+      const run = unitSkillRunSchema.safeParse(d);
+      if (!run.success) throw new ServiceError("INVALID_REQUEST", "Invalid unit check");
+      const prior = state.events.findLast(
+        event => event.type === "SkillPinned" && recordedSkillPin(event).pin.skillId === "dimensional-analysis",
+      );
+      if (!prior || prior.eventId !== run.data.pinEventId || recordedSkillPin(prior).pin.sourceId !== "builtin")
+        throw new ServiceError("CONFIG_CONFLICT", "The reviewed method has changed.");
+      break;
+    }
     case "SkillPinned": {
       const change = skillPinChangeSchema.safeParse(d);
       if (!change.success) throw new ServiceError("INVALID_REQUEST", "Invalid skill pin");

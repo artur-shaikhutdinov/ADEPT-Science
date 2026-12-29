@@ -675,18 +675,35 @@ async function runCommand(cmd: string, args: string[]) {
           const { projectId } = await openProject(client, root);
           return await client.request(action === "list" ? "skill.list" : "skill.pins", {}, { projectId });
         }
-        if (action === "pin" && root && skillId && version && digest && expected && args.length === 6) {
+        if (action === "units" && root && skillId && version?.trim() && digest && expected && args.length === 6) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("skill.runUnits", {
+            projectId,
+            requestId: randomUUID(),
+            pinEventId: skillId,
+            input: { value: Number(version), fromUnit: digest, toUnit: expected },
+          });
+        }
+        if (
+          action === "pin" &&
+          root &&
+          skillId &&
+          version &&
+          digest &&
+          expected &&
+          (args.length === 6 || (args.length === 7 && args[6] === "builtin"))
+        ) {
           const { projectId } = await openProject(client, root);
           return await client.request("skill.pin", {
             projectId,
             requestId: randomUUID(),
-            pin: { sourceId: "project", skillId, version, digest },
+            pin: { sourceId: args[6] === "builtin" ? "builtin" : "project", skillId, version, digest },
             expectedEventId: expected === "new" ? null : expected,
           });
         }
         throw new ServiceError(
           "INVALID_REQUEST",
-          "adept skill list|pins PROJECT or adept skill pin PROJECT ID VERSION SHA256 new|PREVIOUS_EVENT_ID",
+          "adept skill list|pins PROJECT, pin PROJECT ID VERSION SHA256 new|PREVIOUS_EVENT_ID [builtin], or units PROJECT PIN_EVENT_ID VALUE FROM TO",
         );
       }
       case "notebook": {

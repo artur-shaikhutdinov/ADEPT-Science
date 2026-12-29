@@ -62,9 +62,45 @@ test("skill.pin validates the reviewed identity and never accepts a path from RP
   assert.deepEqual(await send("skill.pins", { projectId }), [receipt]);
 });
 
+test("the pinned built-in calls Pint, records conflicts and cannot run a same-name project method", async t => {
+  const { projectId, send, root } = await rpcHost(t, () => undefined);
+  const fixture = example(t);
+  fs.cpSync(fixture.create("dimensional-analysis"), path.join(root, ".adept", "skills", "dimensional-analysis"), {
+    recursive: true,
+  });
+  const catalog = await send("skill.list", { projectId });
+  const pin = async (index: number, expectedEventId: string | null) => {
+    const { skillId, sourceId, version, digest } = catalog.skills[index];
+    return send("skill.pin", {
+      projectId,
+      requestId: "pin-" + index,
+      pin: { skillId, sourceId, version, digest },
+      expectedEventId,
+    });
+  };
+  const selected = await pin(0, null);
+  const input = { value: 125, fromUnit: "cm", toUnit: "m" };
+  const params = { projectId, requestId: "convert", pinEventId: selected.eventId, input };
+  const [first, second] = await Promise.all([send("skill.runUnits", params), send("skill.runUnits", params)]);
+  assert.deepEqual(first, second);
+  assert.equal(first.result.value, 1.25);
+  assert.equal(first.result.dimensionality, "[length]");
+  await assert.rejects(send("skill.runUnits", { ...params, input: { ...input, value: 2 } }));
+  const mismatch = await send("skill.runUnits", { ...params, requestId: "mismatch", input: { ...input, toUnit: "s" } });
+  assert.equal(mismatch.result.passed, false);
+  const replacement = await pin(1, selected.eventId);
+  await assert.rejects(send("skill.runUnits", { ...params, requestId: "old" }));
+  await assert.rejects(send("skill.runUnits", { ...params, requestId: "project", pinEventId: replacement.eventId }));
+  assert.deepEqual(await send("skill.runUnits", params), first);
+});
 test("skill.list reads only the opened project's catalog and detects later edits", async t => {
   const { root, projectId, send } = await rpcHost(t, () => undefined);
-  assert.deepEqual(await send("skill.list", { projectId }), { skills: [], issues: [] });
+  const initial = await send("skill.list", { projectId });
+  assert.deepEqual(
+    initial.skills.map((s: { sourceId: string }) => s.sourceId),
+    ["builtin"],
+  );
+  assert.deepEqual(initial.issues, []);
   const dir = path.join(root, ".adept", "skills", "example");
   fs.mkdirSync(dir, { recursive: true });
   const response = await send("skill.list", { projectId });

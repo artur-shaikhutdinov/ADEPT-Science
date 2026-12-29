@@ -6,19 +6,104 @@ import {
   digest,
   skillIdSchema,
   skillManifestSchema,
+  unitSkillRunSchema,
+  type UnitSkillRun,
+  type UnitSkillReceipt,
+  type UnitsCheckResult,
   ServiceError,
   type SkillPinChange,
   type SkillCatalog,
   type SkillRevision,
 } from "../../../packages/contracts/src/index.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
-import { recordedSkillPin, sameRevision } from "../../../packages/domain/src/skill-selection.ts";
+import { currentSkillPins, recordedSkillPin, sameRevision } from "../../../packages/domain/src/skill-selection.ts";
+
+// A fixed operation of the existing science worker. No project-provided code runs here.
+const manifest = skillManifestSchema.parse({
+  schema: 1,
+  skillId: "dimensional-analysis",
+  version: "1.0.0",
+  title: "Dimensional analysis",
+  inputs: ["value", "fromUnit", "toUnit"],
+  outputs: ["passed", "value", "unit", "dimensionality"],
+  dependencies: ["Pint"],
+  permissions: ["run-python"],
+  distribution: "copy-permitted",
+});
+const files = [
+  { path: "manifest.json", body: canonical(manifest) },
+  {
+    path: "SKILL.md",
+    body: "Check dimensional compatibility and convert a scalar using science.units.check in convert mode.",
+  },
+].map(({ path, body }) => ({ path, digest: digest(body), size: Buffer.byteLength(body) }));
+export const unitSkill: SkillRevision = {
+  sourceId: "builtin",
+  skillId: manifest.skillId,
+  version: manifest.version,
+  manifest,
+  files,
+  digest: digest(canonical(files)),
+};
+
+export async function skillCatalog(root: string) {
+  const catalog = await listProjectSkills(root);
+  catalog.skills.unshift(unitSkill);
+  return catalog;
+}
+
+const pending = new WeakMap<Project, Map<string, { identity: string; work: Promise<UnitSkillReceipt> }>>();
+export async function runUnitSkill(
+  project: Project,
+  requestId: string,
+  params: Omit<UnitSkillRun, "result">,
+  check: (input: Record<string, unknown>) => Promise<UnitsCheckResult>,
+): Promise<UnitSkillReceipt> {
+  project.assertHealthy();
+  const { pinEventId, input } = params;
+  const identity = canonical(params);
+  const previous = project.events.find(e => e.requestId === requestId);
+  const conflict = () => new ServiceError("REQUEST_ID_REUSED", "Different request for the same ID");
+  if (previous) {
+    if (
+      previous.type !== "UnitSkillChecked" ||
+      canonical({ pinEventId: previous.data.pinEventId, input: previous.data.input }) !== identity
+    )
+      throw conflict();
+    return { ...unitSkillRunSchema.parse(previous.data), eventId: previous.eventId, seq: previous.seq };
+  }
+  const jobs = pending.get(project) ?? new Map<string, { identity: string; work: Promise<UnitSkillReceipt> }>();
+  const active = jobs.get(requestId);
+  if (active) {
+    if (active.identity !== identity) throw conflict();
+    return active.work;
+  }
+  const current = currentSkillPins(project.events).get(unitSkill.skillId);
+  if (!current || current.eventId !== pinEventId || !sameRevision(current.pin, unitSkill))
+    throw new ServiceError("CONFIG_CONFLICT", "Review and pin the current built-in method first.");
+  const work = (async () => {
+    const output = await check({ mode: "convert", ...input });
+    const result = output.passed
+      ? { passed: true, value: output.value, unit: output.unit, dimensionality: output.dimensionality }
+      : { passed: false, error: output.error };
+    const data = unitSkillRunSchema.parse({ input, pinEventId, result });
+    const { eventId, seq } = project.commit({ type: "UnitSkillChecked", requestId, data });
+    return { ...data, eventId, seq };
+  })();
+  pending.set(project, jobs);
+  jobs.set(requestId, { identity, work });
+  try {
+    return await work;
+  } finally {
+    jobs.delete(requestId);
+  }
+}
 
 // The pin records an identity only. It never grants permission to run or copy the method.
 export async function pinProjectSkill(project: Project, root: string, requestId: string, change: SkillPinChange) {
   project.assertHealthy();
   if (!project.hasRequest(requestId)) {
-    const catalog = await listProjectSkills(root);
+    const catalog = await skillCatalog(root);
     if (!catalog.skills.some(skill => sameRevision(skill, change.pin)))
       throw new ServiceError("CONFIG_CONFLICT", "Skill content changed or is unavailable. Review the catalog.");
   }
