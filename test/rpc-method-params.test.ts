@@ -1308,6 +1308,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
   "skill.list": onlyProjectRows,
   "skill.pins": onlyProjectRows,
   "worktree.preview": onlyProjectRows,
+  "worktree.checkpoints": onlyProjectRows,
   "worktree.apply": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["bad id", { projectId, requestId: "x", worktreeId: "../" }, /uuid/i],

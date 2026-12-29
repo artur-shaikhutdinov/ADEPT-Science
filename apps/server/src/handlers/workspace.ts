@@ -1,5 +1,6 @@
 // The files, git state and terminals of an open project: `workspace.*`, `terminal.*`.
 import { randomUUID } from "node:crypto";
+import { checkpoints } from "../worktrees.ts";
 import {
   previewWorktree,
   createWorktree,
@@ -27,6 +28,7 @@ export function workspaceHandlers(host: WorkspaceHost) {
   });
   return {
     mapped: {
+      "worktree.checkpoints": ({ projectId }) => checkpoints(host.requireProject(projectId).project),
       "worktree.apply": ({ projectId, requestId, ...selection }) =>
         applyWorktree({ ...host.requireProject(projectId), hostDir: host.hostDir }, selection, requestId),
       "worktree.restore": ({ projectId, requestId, checkpointId }) =>

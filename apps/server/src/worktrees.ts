@@ -8,6 +8,7 @@ import {
   type ApplySelection,
   type ApplyCheckpoint,
   type ApplyReceipt,
+  type WorktreeCheckpoint,
   worktreeCompletionSchema,
   experimentSnapshotSchema,
   type WorktreeDiff,
@@ -127,6 +128,20 @@ export function worktrees(project: Project) {
 }
 
 const creating = new WeakSet<Project>();
+export function checkpoints(project: Project) {
+  const rows = new Map<string, WorktreeCheckpoint>();
+  for (const event of project.events) {
+    if (event.type === "WorktreeApplyRequested") {
+      const { paths, worktreeId } = applyCheckpointSchema.parse(event.data);
+      rows.set(event.eventId, { checkpointId: event.eventId, paths, worktreeId, status: "pending" });
+    } else if (event.type === "WorktreeApplyDecided") {
+      const { checkpointId, status } = applyDecisionSchema.parse(event.data);
+      const entry = rows.get(checkpointId);
+      if (entry) entry.status = status;
+    }
+  }
+  return [...rows.values()].reverse();
+}
 export type WorktreeContext = { project: Project; root: string; hostDir: string; trusted: boolean };
 
 async function managedDirectory(ctx: WorktreeContext, id: string) {
@@ -310,6 +325,8 @@ export async function applyWorktree(
       if (applied.length !== data.files.length) conflict("Interrupted apply. Review checkpoint " + prior.eventId);
       return receipt(project, prior.eventId, "applied", randomUUID());
     }
+    if (checkpoints(project).some(c => c.status === "pending"))
+      conflict("Resolve the interrupted transfer before applying changes");
     const { primary, branch, info } = await managedDirectory(ctx, selection.worktreeId);
     const review = async () => {
       const diff = await diffWorktree(ctx, selection.worktreeId);

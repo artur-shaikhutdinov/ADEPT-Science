@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { WorktreeCheckpoint } from "../worktrees.ts";
 import { applySelectionSchema, type ApplyReceipt } from "../worktrees.ts";
 import type { WorktreeDiff } from "../worktrees.ts";
 import { worktreeSelection, createWorktreeSchema, type WorktreeInfo, type WorktreePreview } from "../worktrees.ts";
@@ -19,6 +20,10 @@ import { returns, optional, text, requiredText, numeric, projectId, unsubscribe 
 const terminalId = z.string({ error: "terminalId is required" });
 
 export const workspaceMethods = {
+  "worktree.checkpoints": returns<WorktreeCheckpoint[]>()({
+    params: z.strictObject({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
   "worktree.apply": returns<ApplyReceipt>()({
     params: applySelectionSchema.extend({ projectId, requestId: requiredText("requestId").pipe(z.string().max(160)) }),
     errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],

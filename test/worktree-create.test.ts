@@ -6,6 +6,7 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { Project } from "../packages/storage/src/index.ts";
 import { moveSnapshot } from "../apps/server/src/data.ts";
+import { checkpoints } from "../apps/server/src/worktrees.ts";
 import { diffWorktree, applyWorktree, restoreCheckpoint } from "../apps/server/src/worktrees.ts";
 import { previewWorktree, createWorktree, worktrees } from "../apps/server/src/worktrees.ts";
 
@@ -130,6 +131,14 @@ test("two controlled worktrees share a reviewed snapshot and preserve the author
     } finally {
       copy.close();
     }
+    // Simulate an external edit after the durable intent, as the two files are being transferred.
+    const unsubscribe = p.onCommit(e => {
+      if (e.type === "WorktreeApplyRequested") put("model.py", "outside");
+    });
+    await assert.rejects(applyWorktree(ctx, selectionForApply, "interrupted"), /Inspect checkpoint/);
+    unsubscribe();
+    assert.equal(fs.readFileSync(path.join(root, "analysis.py"), "utf8"), "new");
+    assert.equal(fs.readFileSync(path.join(root, "model.py"), "utf8"), "outside");
   } finally {
     p.close();
   }
@@ -137,6 +146,14 @@ test("two controlled worktrees share a reviewed snapshot and preserve the author
   try {
     reopened.assertHealthy();
     assert.equal(worktrees(reopened).size, 2);
+    const pending = checkpoints(reopened)[0];
+    assert.equal(pending.status, "pending");
+    const ctx = { project: reopened, root, hostDir: host, trusted: true };
+    await assert.rejects(restoreCheckpoint(ctx, pending.checkpointId, "conflicting-restore"), /External edit/);
+    put("model.py", "author");
+    await restoreCheckpoint(ctx, pending.checkpointId, "confirmed-restore");
+    assert.equal(checkpoints(reopened)[0].status, "restored");
+    assert.ok(!fs.existsSync(path.join(root, "analysis.py")));
   } finally {
     reopened.close();
   }

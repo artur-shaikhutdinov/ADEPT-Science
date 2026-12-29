@@ -51,6 +51,12 @@ export type ApplyCheckpoint = z.infer<typeof applyCheckpointSchema>;
 export type ApplySelection = z.infer<typeof applySelectionSchema>;
 export const applyDecisionSchema = z.strictObject({ checkpointId: z.uuid(), status: z.enum(["applied", "restored"]) });
 export type ApplyReceipt = z.infer<typeof applyDecisionSchema> & { eventId: string };
+export type WorktreeCheckpoint = {
+  checkpointId: string;
+  worktreeId: string;
+  paths: string[];
+  status: "pending" | "applied" | "restored";
+};
 export type WorktreeDiff = {
   worktreeId: string;
   snapshot: string;

@@ -146,6 +146,7 @@ type Props = {
   projectTrusted?: boolean;
   onSetProjectTrust?: (trusted: boolean) => Promise<void> | void;
   onRefreshWorkspace: () => void;
+  worktrees?: React.ReactNode;
   onInsertDiffComment: (
     filePath: string,
     lineNum: number,
@@ -892,6 +893,7 @@ export function RightInspector(props: Props) {
 
         {props.tab === "diff" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }} data-testid="diff-panel">
+            {gitSurface.repoState === "git" && props.projectTrusted && props.worktrees}
             <div className="row-between" style={{ flexWrap: "wrap", gap: 6 }}>
               <div className="row" style={{ gap: 5, flexWrap: "wrap" }}>
                 {gitSurface.repoState === "git" ? (

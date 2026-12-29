@@ -1,0 +1,215 @@
+import React from "react";
+import type {
+  WorktreeInfo,
+  WorktreeDiff,
+  WorktreePreview,
+  ApplyReceipt,
+  WorktreeCheckpoint,
+} from "../../../../packages/contracts/src/browser.ts";
+import type { Dispatcher, Command } from "../lib/dispatcher.ts";
+import { translate, type Locale } from "../i18n/index.ts";
+
+type Props = { project: string; dispatch: Dispatcher["dispatch"]; locale: Locale; refresh: () => void };
+
+export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
+  const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
+  const [busy, setBusy] = React.useState(false);
+  const [trees, setTrees] = React.useState<WorktreeInfo[]>([]);
+  const [preview, setPreview] = React.useState<WorktreePreview>();
+  const [selected, setSelected] = React.useState<string[]>([]);
+  const [diff, setDiff] = React.useState<WorktreeDiff>();
+  const [receipt, setReceipt] = React.useState<ApplyReceipt | WorktreeCheckpoint>();
+  const [history, setHistory] = React.useState<WorktreeCheckpoint[]>([]);
+  const [confirm, setConfirm] = React.useState<"apply" | "restore">();
+  async function request<T>(command: (cmd: Command) => Promise<T>) {
+    setBusy(true);
+    setConfirm(undefined);
+    try {
+      return await dispatch(command, { project });
+    } finally {
+      setBusy(false);
+    }
+  }
+  const selection = {
+    includeNew: preview?.changes.filter(f => f.status === "??" && selected.includes(f.path)).map(f => f.path) ?? [],
+    excludeTracked:
+      preview?.changes.filter(f => f.status !== "??" && !selected.includes(f.path)).map(f => f.path) ?? [],
+  };
+  const reviewed = preview?.changes.every(f => f.selected === selected.includes(f.path));
+  async function load() {
+    const data = await request(async ({ send }) =>
+      Promise.all([send("worktree.list"), send("worktree.preview", selection), send("worktree.checkpoints")]),
+    );
+    setDiff(undefined);
+    setPreview(data?.[1]);
+    if (data) {
+      setTrees(data[0]);
+      setHistory(data[2]);
+      setReceipt(data[2].find(item => item.status === "pending"));
+      setSelected(data[1].changes.filter(f => f.selected).map(f => f.path));
+    }
+  }
+  async function create() {
+    if (!reviewed || !preview) return;
+    const created = await request(({ send }) =>
+      send("worktree.create", { ...selection, requestId: crypto.randomUUID(), reviewDigest: preview.reviewDigest }),
+    );
+    if (created) setTrees(old => [...old, created]);
+    else setPreview(undefined);
+  }
+  async function compare(worktreeId: string) {
+    const result = await request(({ send }) => send("worktree.diff", { worktreeId }));
+    setSelected([]);
+    setPreview(undefined);
+    setDiff(result);
+  }
+  async function apply() {
+    if (!diff || !selected.length) return;
+    const saved = await request(({ send }) =>
+      send("worktree.apply", {
+        requestId: crypto.randomUUID(),
+        worktreeId: diff.worktreeId,
+        reviewDigest: diff.reviewDigest,
+        paths: selected,
+      }),
+    );
+    setHistory([]);
+    setReceipt(saved);
+    setDiff(undefined);
+    setSelected([]);
+    refresh();
+  }
+  async function restore() {
+    if (!receipt) return;
+    const restored = await request(({ send }) =>
+      send("worktree.restore", { requestId: crypto.randomUUID(), checkpointId: receipt.checkpointId }),
+    );
+    if (restored) {
+      setReceipt(restored);
+      setHistory([]);
+    }
+    setDiff(undefined);
+    setPreview(undefined);
+    setSelected([]);
+    refresh();
+  }
+  function toggle(name: string) {
+    setConfirm(undefined);
+    setSelected(old => (old.includes(name) ? old.filter(f => f !== name) : [...old, name]));
+  }
+  return (
+    <details className="attempt-card" data-testid="worktree-panel" style={{ overflowWrap: "anywhere" }}>
+      <summary>{t("branches.title")}</summary>
+      <fieldset disabled={busy} style={{ border: 0, padding: 0, minWidth: 0, display: "grid", gap: 8 }}>
+        <button onClick={() => void load()}>{t("branches.preview")}</button>
+        {preview && (
+          <>
+            <code>HEAD · {preview.head.slice(0, 12)}</code>
+            <small>{t("branches.selection")}</small>
+            {preview.changes.map(f => (
+              <label key={f.path}>
+                <input type="checkbox" checked={selected.includes(f.path)} onChange={() => toggle(f.path)} />{" "}
+                <code>{f.status}</code> {f.path}
+              </label>
+            ))}
+            {reviewed && (
+              <>
+                <small>SHA-256 · {preview.reviewDigest}</small>
+                <button className="primary" onClick={() => void create()}>
+                  {t("branches.create")}
+                </button>
+              </>
+            )}
+          </>
+        )}
+        {trees.map(tree => (
+          <button
+            key={tree.worktreeId}
+            disabled={tree.status !== "created"}
+            onClick={() => void compare(tree.worktreeId)}
+          >
+            {tree.status === "created" ? t("branches.compare") : tree.status} · {tree.worktreeId.slice(0, 8)}
+          </button>
+        ))}
+        {diff && (
+          <>
+            <strong>
+              {t("branches.diff")} · {diff.worktreeId.slice(0, 8)}
+            </strong>
+            {!diff.files.length && <span>{t("branches.empty")}</span>}
+            {diff.files.map(f => (
+              <div key={f.path}>
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={f.state !== "ready"}
+                    checked={selected.includes(f.path)}
+                    onChange={() => toggle(f.path)}
+                  />{" "}
+                  {f.path} ·{" "}
+                  {t(
+                    f.state === "conflict"
+                      ? "branches.conflict"
+                      : f.state === "applied"
+                        ? "branches.applied"
+                        : "branches.ready",
+                  )}
+                </label>
+                <details>
+                  <summary>SHA-256</summary>
+                  <code>
+                    {f.primary ?? "∅"} → {f.experiment ?? "∅"}
+                  </code>
+                </details>
+              </div>
+            ))}
+            <button disabled={!selected.length} onClick={() => setConfirm("apply")}>
+              {t("branches.apply")} ({selected.length})
+            </button>
+          </>
+        )}
+        {history.length > 0 && (
+          <details>
+            <summary>
+              {t("branches.checkpoint")} · {history.length}
+            </summary>
+            {history.map(item => (
+              <button
+                key={item.checkpointId}
+                disabled={item.status === "restored"}
+                onClick={() => {
+                  setConfirm(undefined);
+                  setReceipt(item);
+                }}
+              >
+                {item.checkpointId.slice(0, 8)} · {item.paths.join(", ")}
+              </button>
+            ))}
+          </details>
+        )}
+        {receipt && (
+          <>
+            <code>
+              {receipt.status === "restored" ? t("branches.restored") : t("branches.checkpoint")} ·{" "}
+              {receipt.checkpointId}
+            </code>
+            {"paths" in receipt && <span>{receipt.paths.join(", ")}</span>}
+            {receipt.status === "pending" && <strong>{t("branches.pending")}</strong>}
+            {receipt.status !== "restored" && (
+              <button onClick={() => setConfirm("restore")}>{t("branches.restore")}</button>
+            )}
+          </>
+        )}
+        {confirm && (
+          <>
+            <strong>{t(confirm === "apply" ? "branches.confirmApply" : "branches.confirmRestore")}</strong>
+            <button className="primary" onClick={() => void (confirm === "apply" ? apply() : restore())}>
+              {t(confirm === "apply" ? "branches.apply" : "branches.restore")}
+            </button>
+            <button onClick={() => setConfirm(undefined)}>{t("common.cancel")}</button>
+          </>
+        )}
+      </fieldset>
+    </details>
+  );
+}
