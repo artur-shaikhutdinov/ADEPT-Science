@@ -19,6 +19,7 @@ import {
   digest,
   skillCopyEventSchema,
   skillPolicyChangeSchema,
+  notebookVersionSchema,
   skillPinChangeSchema,
   unitSkillRunSchema,
   worktreeIntentSchema,
@@ -143,6 +144,19 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       );
       if (!prior || prior.eventId !== run.data.pinEventId || recordedSkillPin(prior).pin.sourceId !== "builtin")
         throw new ServiceError("CONFIG_CONFLICT", "The reviewed method has changed.");
+      break;
+    }
+    case "NotebookSaved": {
+      const parsed = notebookVersionSchema.safeParse(d);
+      if (!parsed.success) throw new ServiceError("INVALID_REQUEST", "Invalid notebook revision");
+      const last = state.events.findLast(
+        e => e.type === "NotebookSaved" && e.data.notebookId === parsed.data.notebookId,
+      );
+      if (
+        (last?.eventId ?? null) !== parsed.data.previous ||
+        Number(last?.data.revision ?? 0) + 1 !== parsed.data.revision
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "Notebook revision changed");
       break;
     }
     case "SkillPolicyChanged": {

@@ -1234,7 +1234,13 @@ export function RightInspector(props: Props) {
           </div>
         )}
 
-        {props.tab === "notebook" && <NotebookInspection key={summaryProjectId} locale={props.locale} />}
+        <div hidden={props.tab !== "notebook"}>
+          <NotebookInspection
+            key={summaryProjectId}
+            locale={props.locale}
+            rpc={desk?.pid && desk.pid === summaryProjectId ? requestsOf(desk.client, desk.pid) : undefined}
+          />
+        </div>
       </div>
     </aside>
   );

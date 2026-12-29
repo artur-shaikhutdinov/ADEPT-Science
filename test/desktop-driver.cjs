@@ -424,6 +424,7 @@ function controls(action, payload) {
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),
+    notebookSaved: byId("notebook-history")?.selectedOptions[0]?.textContent ?? "",
     notebookEmpty: byId("notebook-empty")?.textContent ?? "",
     skillDialog: Boolean(byId("skill-dialog")),
     skillPinReady: byId("skill-pin")?.disabled === false,

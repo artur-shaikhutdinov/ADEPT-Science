@@ -477,6 +477,8 @@ try {
     assert.match(preview.first, /result=42/);
     assert.equal(preview.image, false);
     assert.match(preview.second, /second cell/);
+    await win.run("click", "notebook-save");
+    await win.state(s => s.notebookSaved.includes("v1"), "Notebook revision persisted to the opened project");
     record("pr-b2-graph-diff-notebook", {
       nonGitSeparated: nonGitDiff.hasNotGitPill,
       notebookEmpty: nbState.notebookEmpty,

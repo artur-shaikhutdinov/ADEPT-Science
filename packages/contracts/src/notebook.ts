@@ -52,3 +52,64 @@ export function inspectNotebook(bytes: Uint8Array) {
   });
   return { cells, exportOriginal: () => original.slice() };
 }
+
+export const notebookLimit = 16 * 1024 * 1024;
+export const notebookChunk = 512 * 1024;
+export const notebookVersionSchema = z.strictObject({
+  notebookId: z.uuid(),
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(240)
+    .regex(/^[^\\/:\x00-\x1f]+$/),
+  revision: z.number().int().positive(),
+  previous: z.uuid().nullable(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  size: z.number().int().positive().max(notebookLimit),
+  cells: z.number().int().nonnegative(),
+});
+export type NotebookVersion = z.infer<typeof notebookVersionSchema> & { eventId: string };
+export const notebookSaveSchema = notebookVersionSchema.pick({
+  notebookId: true,
+  name: true,
+  previous: true,
+  digest: true,
+  size: true,
+});
+export type NotebookSave = z.infer<typeof notebookSaveSchema>;
+
+// Edit only explicitly changed source fields. Retain unknown MIME bundles and
+// vendor metadata verbatim in the data model. Old outputs belong to the old code.
+export function editNotebook(
+  original: Uint8Array,
+  edits: ReadonlyMap<number, string>,
+  added: readonly { kind: "code" | "raw" | "markdown"; id: string; source: string }[],
+) {
+  const doc = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(original));
+  let changed = false;
+  for (const [index, source] of edits) {
+    const c = doc.cells[index];
+    if (!c || !["code", "raw", "markdown"].includes(c.cell_type)) throw Error("Unknown cell");
+    if (text(c.source) === source) continue;
+    changed = true;
+    c.source = source;
+    if (c.cell_type === "code") {
+      c.outputs = [];
+      c.execution_count = null;
+      delete c.metadata.trusted;
+    }
+  }
+  if (!changed && !added.length) return original.slice();
+  for (const { kind, id, source } of added)
+    doc.cells.push({
+      cell_type: kind,
+      id,
+      source,
+      metadata: {},
+      ...(kind === "code" ? { execution_count: null, outputs: [] } : {}),
+    });
+  const result = new TextEncoder().encode(JSON.stringify(doc, null, 1) + "\n");
+  inspectNotebook(result);
+  return result;
+}

@@ -1,3 +1,4 @@
+import { notebookChunk, notebookLimit, notebookSaveSchema, type NotebookVersion } from "../notebook.ts";
 import { z } from "zod";
 import {
   identifier,
@@ -193,6 +194,46 @@ export const projectsMethods = {
     errors: ["CORRUPT_STORE", "PROJECT_TOO_NEW"],
   }),
   /** The notebook trace that ships with the app. */
+  "notebook.history": returns<NotebookVersion[]>()({
+    params: z.strictObject({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "notebook.upload": returns<number>()({
+    params: z.strictObject({
+      projectId,
+      uploadId: z.uuid(),
+      offset: z
+        .number()
+        .int()
+        .nonnegative()
+        .max(notebookLimit - notebookChunk),
+      base64: z
+        .string()
+        .min(1)
+        .max(Math.ceil(notebookChunk / 3) * 4),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "INVALID_REQUEST"],
+  }),
+  "notebook.discard": returns<boolean>()({
+    params: z.strictObject({ projectId, uploadId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "notebook.save": returns<NotebookVersion>()({
+    params: notebookSaveSchema.extend({ projectId, uploadId: z.uuid(), requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "INVALID_REQUEST", "REQUEST_ID_REUSED"],
+  }),
+  "notebook.read": returns<string>()({
+    params: z.strictObject({
+      projectId,
+      eventId: z.uuid(),
+      offset: z
+        .number()
+        .int()
+        .nonnegative()
+        .max(notebookLimit - 1),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT"],
+  }),
   "project.notebook": returns<({ id: string } & ReturnType<typeof provenance>)[]>()({
     params: z.object({}),
     errors: [],

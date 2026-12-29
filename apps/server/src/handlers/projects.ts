@@ -2,6 +2,7 @@
 // `host.projects.*`, `host.inbox.*`, `project.*`, `journal.*`. The host keeps what they work on: it opens and closes the
 // projects and sends the inbox to its subscribers. Not here: `project.demo` (samples.ts), `project.evidence` (graph.ts)
 // and `project.rerunVerify` (science.ts).
+import * as books from "../notebooks.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import {
@@ -112,6 +113,14 @@ export function projectsHandlers(host: ProjectsHost) {
         assertFullPath("dest path", dest);
         return moveSnapshot(src, dest);
       },
+      "notebook.history": ({ projectId }) => books.history(host.requireProject(projectId).project),
+      "notebook.upload": ({ projectId, uploadId, offset, base64 }) =>
+        books.upload(host.requireProject(projectId).project, uploadId, offset, base64),
+      "notebook.discard": ({ projectId, uploadId }) => books.discard(host.requireProject(projectId).project, uploadId),
+      "notebook.save": ({ projectId, uploadId, requestId, ...save }) =>
+        books.save(host.requireProject(projectId).project, uploadId, requestId, save),
+      "notebook.read": ({ projectId, eventId, offset }) =>
+        books.read(host.requireProject(projectId).project, eventId, offset),
       "project.notebook": () => {
         const assetPath = host.resolveAppAsset("fixtures/notebook.json");
         const raw = fs.readFileSync(assetPath, "utf8");

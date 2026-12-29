@@ -788,6 +788,23 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["an empty path", { src: root, dest: "" }, /dest path is required/],
     ["a path in a list", { src: root, dest: [fresh] }, /dest path is required/],
   ],
+  "notebook.history": onlyProjectRows,
+  "notebook.read": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.upload": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.discard": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.save": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
   "project.notebook": () => NO_OBJECT,
   "journal.subscribe": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],

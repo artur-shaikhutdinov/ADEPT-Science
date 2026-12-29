@@ -1,19 +1,146 @@
 import React from "react";
-import { inspectNotebook } from "../../../../packages/contracts/src/browser.ts";
+import type { Send } from "../lib/dispatcher.ts";
+import {
+  editNotebook,
+  notebookChunk,
+  type NotebookVersion,
+  inspectNotebook,
+} from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 
 const previewLimit = 16 * 1024 * 1024;
 
-export function NotebookInspection({ locale }: { locale: Locale }) {
+async function sha(bytes: Uint8Array<ArrayBuffer>) {
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), v => v.toString(16).padStart(2, "0")).join("");
+}
+function encode(bytes: Uint8Array) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+}
+export function NotebookInspection({ locale, rpc }: { locale: Locale; rpc?: Send }) {
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
-  const [view, setView] = React.useState<{ name: string; book: ReturnType<typeof inspectNotebook> }>();
-  const [error, setError] = React.useState<"notebook.invalid" | "notebook.size">();
+  const [view, setView] = React.useState<{
+    saved?: NotebookVersion;
+    name: string;
+    book: ReturnType<typeof inspectNotebook>;
+  }>();
+  const [error, setError] = React.useState<"notebook.invalid" | "notebook.size" | "notebook.failure">();
   const [position, setPosition] = React.useState(0);
   const request = React.useRef(0);
+  const [history, list] = React.useState<NotebookVersion[]>([]);
+  const [busy, wait] = React.useState(false);
+  const [editing, edit] = React.useState<string>();
+  const [dirty, mark] = React.useState(false);
+  const online = !!rpc;
+  React.useEffect(() => {
+    let active = true;
+    const current = request.current;
+    void rpc?.("notebook.history").then(
+      rows => {
+        if (active && request.current === current) list(rows);
+      },
+      () => {
+        if (active) setError("notebook.failure");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [online]);
+  function create() {
+    ++request.current;
+    setView({
+      name: "Notebook.ipynb",
+      book: inspectNotebook(
+        new TextEncoder().encode(JSON.stringify({ nbformat: 4, nbformat_minor: 5, cells: [], metadata: {} })),
+      ),
+    });
+    setPosition(0);
+    mark(true);
+    setError(undefined);
+  }
+  function change(kind?: "code" | "raw" | "markdown") {
+    if (!view) return;
+    const bytes = editNotebook(
+      view.book.exportOriginal(),
+      editing === undefined ? new Map() : new Map([[position, editing]]),
+      kind ? [{ kind, id: crypto.randomUUID(), source: "" }] : [],
+    );
+    if (bytes.length > previewLimit) {
+      setError("notebook.size");
+      return;
+    }
+    if (kind) setPosition(view.book.cells.length);
+    edit(kind ? "" : undefined);
+    mark(true);
+    setError(undefined);
+    setView({ ...view, book: inspectNotebook(bytes) });
+  }
+  async function load(row: NotebookVersion) {
+    if (!rpc) return;
+    ++request.current;
+    wait(true);
+    setError(undefined);
+    try {
+      const bytes = new Uint8Array(row.size);
+      for (let offset = 0; offset < row.size; offset += notebookChunk) {
+        const chunk = atob(await rpc("notebook.read", { eventId: row.eventId, offset }));
+        bytes.set(
+          Uint8Array.from(chunk, c => c.charCodeAt(0)),
+          offset,
+        );
+      }
+      if ((await sha(bytes)) !== row.digest) throw Error();
+      setView({ name: row.name, book: inspectNotebook(bytes), saved: row });
+      setPosition(0);
+      mark(false);
+    } catch {
+      setError("notebook.failure");
+    } finally {
+      wait(false);
+    }
+  }
+  async function save(copy = false) {
+    if (!rpc || !view) return;
+    ++request.current;
+    wait(true);
+    setError(undefined);
+    const uploadId = crypto.randomUUID();
+    try {
+      const bytes = view.book.exportOriginal();
+      for (let offset = 0; offset < bytes.length; offset += notebookChunk) {
+        await rpc("notebook.upload", {
+          uploadId,
+          offset,
+          base64: encode(bytes.subarray(offset, offset + notebookChunk)),
+        });
+      }
+      const saved = await rpc("notebook.save", {
+        uploadId,
+        requestId: crypto.randomUUID(),
+        name: view.name,
+        notebookId: copy ? crypto.randomUUID() : (view.saved?.notebookId ?? crypto.randomUUID()),
+        previous: copy ? null : (view.saved?.eventId ?? null),
+        digest: await sha(bytes),
+        size: bytes.length,
+      });
+      setView({ ...view, saved });
+      mark(false);
+      list(rows => [saved, ...rows]);
+    } catch {
+      setError("notebook.failure");
+      await rpc("notebook.discard", { uploadId }).catch(() => {});
+    } finally {
+      wait(false);
+    }
+  }
   async function open(file: File) {
     const current = ++request.current;
     setError(undefined);
     setView(undefined);
+    mark(false);
     setPosition(0);
     if (file.size > previewLimit) {
       setError("notebook.size");
@@ -43,6 +170,7 @@ export function NotebookInspection({ locale }: { locale: Locale }) {
         {t("notebook.open")}
         <input
           style={{ maxWidth: "100%" }}
+          disabled={busy || dirty || editing !== undefined}
           type="file"
           accept=".ipynb"
           onChange={event => {
@@ -52,16 +180,81 @@ export function NotebookInspection({ locale }: { locale: Locale }) {
           }}
         />
       </label>
+      <fieldset disabled={busy || editing !== undefined} style={{ minWidth: 0, border: 0, padding: 0 }}>
+        <button disabled={dirty} onClick={create}>
+          {t("notebook.new")}
+        </button>
+        {history.length > 0 && (
+          <select
+            disabled={dirty}
+            style={{ maxWidth: "100%" }}
+            data-testid="notebook-history"
+            aria-label={t("notebook.history")}
+            value={view?.saved?.eventId ?? ""}
+            onChange={e => {
+              const row = history.find(r => r.eventId === e.target.value);
+              if (row) void load(row);
+            }}
+          >
+            <option value="">{t("notebook.history")}</option>
+            {history.map(r => (
+              <option key={r.eventId} value={r.eventId}>
+                {r.name} · {r.notebookId.slice(0, 6)} · v{r.revision}
+              </option>
+            ))}
+          </select>
+        )}
+        {view && (
+          <>
+            <input
+              aria-label={t("notebook.name")}
+              style={{ maxWidth: "100%" }}
+              value={view.name}
+              onChange={e => {
+                mark(true);
+                setView({ ...view, name: e.target.value });
+              }}
+            />
+            {rpc && (
+              <button data-testid="notebook-save" disabled={!!view.saved && !dirty} onClick={() => void save()}>
+                {t("notebook.save")}
+                {dirty ? " *" : ""}
+              </button>
+            )}
+            {rpc && view.saved && <button onClick={() => void save(true)}>{t("notebook.copy")}</button>}
+            {dirty && (
+              <button
+                onClick={() => {
+                  mark(false);
+                  setView(undefined);
+                  setError(undefined);
+                }}
+              >
+                {t("notebook.discard")}
+              </button>
+            )}
+            <div>
+              {(["code", "markdown", "raw"] as const).map(kind => (
+                <button key={kind} onClick={() => change(kind)}>
+                  + {kind}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </fieldset>
       {error && <p role="alert">{t(error)}</p>}
       {view && (
         <>
-          <button onClick={download}>{t("notebook.original")}</button>
+          <button disabled={editing !== undefined} onClick={download}>
+            {t(dirty ? "notebook.download" : "notebook.original")}
+          </button>
           {cell ? (
             <>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <button
                   aria-label={t("notebook.prev")}
-                  disabled={position === 0}
+                  disabled={busy || editing !== undefined || position === 0}
                   onClick={() => setPosition(position - 1)}
                 >
                   ‹
@@ -71,13 +264,33 @@ export function NotebookInspection({ locale }: { locale: Locale }) {
                 </span>
                 <button
                   aria-label={t("notebook.next")}
-                  disabled={position + 1 === view.book.cells.length}
+                  disabled={busy || editing !== undefined || position + 1 === view.book.cells.length}
                   onClick={() => setPosition(position + 1)}
                 >
                   ›
                 </button>
               </div>
-              <pre style={{ overflow: "auto", maxHeight: "35vh" }}>{cell.source}</pre>
+              {editing !== undefined ? (
+                <>
+                  <textarea
+                    rows={8}
+                    style={{ width: "100%", fontFamily: "monospace" }}
+                    value={editing}
+                    onChange={e => edit(e.target.value)}
+                  />
+                  <button onClick={() => change()}>{t("notebook.apply")}</button>
+                  <button onClick={() => edit(undefined)}>{t("common.cancel")}</button>
+                </>
+              ) : (
+                <>
+                  <pre style={{ overflow: "auto", maxHeight: "35vh" }}>{cell.source}</pre>
+                  {["raw", "code", "markdown"].includes(cell.kind) && (
+                    <button disabled={busy} onClick={() => edit(cell.source)}>
+                      {t("notebook.edit")}
+                    </button>
+                  )}
+                </>
+              )}
               {cell.outputs.length > 0 && (
                 <>
                   <strong>{t("notebook.outputs")}</strong>
