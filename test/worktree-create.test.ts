@@ -6,6 +6,7 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { Project } from "../packages/storage/src/index.ts";
 import { moveSnapshot } from "../apps/server/src/data.ts";
+import { diffWorktree } from "../apps/server/src/worktrees.ts";
 import { previewWorktree, createWorktree, worktrees } from "../apps/server/src/worktrees.ts";
 
 test("two controlled worktrees share a reviewed snapshot and preserve the author's index", async t => {
@@ -70,6 +71,24 @@ test("two controlled worktrees share a reviewed snapshot and preserve the author
     assert.deepEqual(index(), before);
     assert.equal(git("show", ":model.py"), "staged");
     assert.equal(fs.readFileSync(path.join(root, "model.py"), "utf8"), "author");
+    const ctx = { project: p, root, hostDir: host, trusted: true };
+    const inspect = () => diffWorktree(ctx, first.worktreeId);
+    assert.deepEqual((await inspect()).files, []);
+    fs.writeFileSync(path.join(host, "worktrees", first.worktreeId, "model.py"), "experiment");
+    fs.writeFileSync(path.join(host, "worktrees", first.worktreeId, "analysis.py"), "new");
+    assert.deepEqual(
+      (await inspect()).files.map(f => f.state),
+      ["ready", "ready"],
+    );
+    put("model.py", "external");
+    assert.deepEqual(
+      (await inspect()).files.map(f => [f.path, f.state]),
+      [
+        ["analysis.py", "ready"],
+        ["model.py", "conflict"],
+      ],
+    );
+    assert.deepEqual((await diffWorktree(ctx, second.worktreeId)).files, []);
     p.verify();
     const exported = path.join(tmp, "transfer");
     const restored = path.join(tmp, "restored");

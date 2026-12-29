@@ -671,6 +671,10 @@ async function runCommand(cmd: string, args: string[]) {
       }
       case "worktree": {
         const [action, root, ...options] = args;
+        if (action === "diff" && root && options.length === 1) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("worktree.diff", { projectId, worktreeId: options[0] });
+        }
         if (!root || !["list", "preview", "create"].includes(action))
           throw new ServiceError(
             "INVALID_REQUEST",

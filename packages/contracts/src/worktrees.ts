@@ -23,6 +23,22 @@ export const worktreePreviewSchema = z.strictObject({
   changes: z.array(changeEntry).max(4096),
 });
 export type WorktreePreview = z.infer<typeof worktreePreviewSchema> & { reviewDigest: string };
+export const experimentSnapshotSchema = worktreePreviewSchema.pick({ head: true, changes: true });
+export type WorktreeDiff = {
+  worktreeId: string;
+  snapshot: string;
+  primaryIndex: string;
+  experimentIndex: string;
+  files: Array<{
+    path: string;
+    primary: string | null;
+    experiment: string | null;
+    primaryExecutable: boolean;
+    experimentExecutable: boolean;
+    state: "ready" | "conflict" | "applied";
+  }>;
+  reviewDigest: string;
+};
 export const worktreeSelection = z.strictObject({
   includeNew: z.array(worktreeFileName).max(4096).default([]),
   excludeTracked: z.array(worktreeFileName).max(4096).default([]),

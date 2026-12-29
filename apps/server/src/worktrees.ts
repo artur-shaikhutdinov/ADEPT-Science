@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import {
   worktreeIntentSchema,
   worktreeCompletionSchema,
+  experimentSnapshotSchema,
+  type WorktreeDiff,
   type WorktreeCreation,
   type WorktreeInfo,
 } from "../../../packages/contracts/src/index.ts";
@@ -120,6 +122,80 @@ export function worktrees(project: Project) {
 }
 
 const creating = new WeakSet<Project>();
+export type WorktreeContext = { project: Project; root: string; hostDir: string; trusted: boolean };
+
+async function managedDirectory(ctx: WorktreeContext, id: string) {
+  if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
+  ctx.project.assertHealthy();
+  const info = worktrees(ctx.project).get(id);
+  if (!info || info.status !== "created") conflict("Worktree is not ready");
+  const primary = await realpath(ctx.root);
+  const branch = path.join(await realpath(ctx.hostDir), "worktrees", info.worktreeId);
+  if ((await realpath(branch)) !== branch || isInside(primary, branch)) conflict("Unexpected worktree directory");
+  const run = await createAsyncGitRunner(primary, { sandbox: "off" });
+  const records = (await git(run, ["worktree", "list", "--porcelain", "-z"])).split("\0\0");
+  const match = records.find(row => row.split("\0")[0] === "worktree " + branch.split(path.sep).join("/"));
+  if (!match?.split("\0").includes("branch refs/heads/adept/" + info.worktreeId))
+    conflict("Worktree no longer belongs to this repository");
+  return { primary, branch, info };
+}
+
+async function fingerprint(root: string, name: string) {
+  const file = await regular(root, name);
+  return { digest: file ? await hash(file.path) : null, executable: file?.executable ?? false };
+}
+type Contents = { digest: string | null; executable: boolean };
+const equal = (a: Contents, b: Contents) => a.digest === b.digest && a.executable === b.executable;
+
+export async function diffWorktree(ctx: WorktreeContext, id: string): Promise<WorktreeDiff> {
+  const { primary, branch, info } = await managedDirectory(ctx, id);
+  const snapshot = experimentSnapshotSchema.parse(JSON.parse(ctx.project.bytes(info.snapshot).toString("utf8")));
+  if (snapshot.head !== info.head) conflict("Invalid snapshot base");
+  const original = new Map(snapshot.changes.map(file => [file.path, file]));
+  const [a, b] = await Promise.all([previewWorktree(primary, true), previewWorktree(branch, true)]);
+  if (a.head !== info.head || b.head !== info.head) conflict("HEAD changed. Review the commit history first.");
+  const primaryChanges = new Set(a.changes.map(file => file.path));
+  const tracked = new Set(
+    (
+      await git(await createAsyncGitRunner(primary, { sandbox: "off" }), [
+        "ls-tree",
+        "-r",
+        "--name-only",
+        "-z",
+        info.head,
+      ])
+    ).split("\0"),
+  );
+  const names = new Set([...original.keys(), ...b.changes.map(file => file.path)]);
+  const files: WorktreeDiff["files"] = [];
+  for (const name of Array.from(names).sort()) {
+    const initial = original.get(name);
+    const experiment = await fingerprint(branch, name);
+    if (initial && equal(initial, experiment)) continue;
+    const current = await fingerprint(primary, name);
+    // A file ignored by the primary checkout does not appear in status. It may still belong to the author.
+    const unchanged = initial
+      ? equal(initial, current)
+      : !primaryChanges.has(name) && tracked.has(name) === (current.digest !== null);
+    const state = equal(current, experiment) ? "applied" : unchanged ? "ready" : "conflict";
+    files.push({
+      path: name,
+      primary: current.digest,
+      experiment: experiment.digest,
+      primaryExecutable: current.executable,
+      experimentExecutable: experiment.executable,
+      state,
+    });
+  }
+  const report = {
+    worktreeId: id,
+    snapshot: info.snapshot,
+    primaryIndex: a.indexDigest,
+    experimentIndex: b.indexDigest,
+    files,
+  };
+  return { ...report, reviewDigest: digest(canonical(report)) };
+}
 export async function createWorktree(
   project: Project,
   root: string,

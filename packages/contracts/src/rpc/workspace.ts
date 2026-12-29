@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { WorktreeDiff } from "../worktrees.ts";
 import { worktreeSelection, createWorktreeSchema, type WorktreeInfo, type WorktreePreview } from "../worktrees.ts";
 import { unitSkillInputSchema, type UnitSkillReceipt } from "../skills.ts";
 import { skillPinChangeSchema, type RecordedSkillPin } from "../skills.ts";
@@ -17,6 +18,10 @@ import { returns, optional, text, requiredText, numeric, projectId, unsubscribe 
 const terminalId = z.string({ error: "terminalId is required" });
 
 export const workspaceMethods = {
+  "worktree.diff": returns<WorktreeDiff>()({
+    params: z.strictObject({ projectId, worktreeId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT"],
+  }),
   "worktree.preview": returns<WorktreePreview>()({
     params: worktreeSelection.extend({ projectId }),
     errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT"],
