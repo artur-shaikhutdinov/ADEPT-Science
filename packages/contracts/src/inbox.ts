@@ -1,6 +1,6 @@
 export type InboxItem = {
   id: string;
-  kind: "approval" | "review" | "objection" | "plan" | "manuscript";
+  kind: "approval" | "review" | "objection" | "plan" | "manuscript" | "scope";
   projectId: string;
   projectRoot: string;
   summary: string;

@@ -65,10 +65,14 @@ export function graphHandlers(host: GraphHost) {
       "project.evidence": evidence,
       "graph.evidence.get": evidence,
       "graph.artifact.get": ({ projectId, ...p }) => host.requireProject(projectId).project.artifact(p),
-      "graph.impact": ({ projectId, nodeId }) => {
+      "graph.scope.update": ({ projectId, requestId, ...data }) => {
+        const project = host.requireProject(projectId).project;
+        return { sequence: project.commit({ requestId, type: "GraphScopeChanged", data }).seq };
+      },
+      "graph.impact": ({ projectId, nodeId, scope }) => {
         const graph = host.requireProject(projectId).project.graphSnapshot();
         if (!graph.nodes.some(n => n.id === nodeId)) throw new ServiceError("INVALID_REQUEST", "Unknown graph node");
-        return { projectId, sequence: graph.sequence, nodeId, affected: previewImpact(graph, nodeId) };
+        return { projectId, sequence: graph.sequence, nodeId, affected: previewImpact(graph, nodeId, scope) };
       },
       "graph.snapshot": ({ projectId }) => {
         const rt = host.requireProject(projectId);

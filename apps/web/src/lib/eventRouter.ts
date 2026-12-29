@@ -44,6 +44,7 @@ const LEAVES_APPROVALS: ReadonlySet<string> = new Set([
   "ObjectionDecided",
   "EpistemicNodeRecorded",
   "GraphNodeUpserted",
+  "GraphScopeChanged",
   "GraphEdgeAdded",
   "Accepted",
   "Rejected",

@@ -1462,6 +1462,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
   },
   "project.evidence": evidenceRows,
   "graph.evidence.get": evidenceRows,
+  "graph.scope.update": ({ projectId }) => [["missing request", { projectId }, /requestId is required/]],
   "graph.impact": ({ projectId }) => {
     const nodeId = "attempt:R0";
     return [

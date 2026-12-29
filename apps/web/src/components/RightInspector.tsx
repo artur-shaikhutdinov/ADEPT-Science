@@ -1205,6 +1205,12 @@ export function RightInspector(props: Props) {
             )}
 
             <ProvenanceGraph
+              onScope={
+                desk && props.resultsAreOwn
+                  ? params =>
+                      requestsOf(desk.client, desk.pid)("graph.scope.update", params, { requestId: params.requestId })
+                  : undefined
+              }
               onBranch={
                 desk && props.resultsAreOwn
                   ? (method, params) => requestsOf(desk.client, desk.pid)(method, params)

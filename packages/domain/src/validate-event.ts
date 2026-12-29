@@ -1,3 +1,4 @@
+import { scopeConflicts, scopeRecord } from "../../contracts/src/graph.ts";
 import { worktreeRemovalSchema } from "../../contracts/src/worktrees.ts";
 import { leanCheckSchema } from "../../contracts/src/lean.ts";
 import {
@@ -458,7 +459,36 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       }
       break;
     }
+    case "GraphScopeChanged": {
+      const parsed = scopeRecord.safeParse(d);
+      if (!parsed.success) throw new ServiceError("INVALID_REQUEST", "Invalid scope record");
+      if (parsed.data.expectedSequence !== state.events.length)
+        throw new ServiceError("CONFIG_CONFLICT", "Graph changed");
+      const c = parsed.data.change;
+      if (c.action === "add") {
+        if (c.from === c.to || !state.nodes.has(c.from) || !state.nodes.has(c.to))
+          throw new ServiceError("INVALID_REQUEST", "Invalid scope endpoints");
+        for (const edge of state.edges.values()) {
+          if (
+            !edge.withdrawnAt &&
+            edge.kind === c.kind &&
+            edge.from === c.from &&
+            edge.to === c.to &&
+            edge.scope?.parameter === c.scope.parameter &&
+            edge.scope.lower === c.scope.lower &&
+            edge.scope.upper === c.scope.upper
+          )
+            throw new ServiceError("CONFIG_CONFLICT", "Duplicate scope");
+        }
+      } else if (
+        !scopeConflicts(state.edges.values()).some(pair => pair.left.id === c.left && pair.right.id === c.right)
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "Unknown scope conflict");
+      break;
+    }
     case "GraphEdgeAdded": {
+      if (d.kind === "refines" || d.kind === "exception")
+        throw new ServiceError("INVALID_REQUEST", "Scoped edge requires a range");
       const kind = String(d.kind || "");
       const from = String(d.from || "");
       const to = String(d.to || "");
