@@ -33,6 +33,7 @@ kernel.set_parent=set_parent
 client=manager.client()
 client.start_channels()
 results=[]
+displays={}
 try:
     for source in cells:
         msg=client.execute(source,allow_stdin=False)
@@ -53,11 +54,19 @@ try:
                 clear=data.get("wait",False)
                 if not clear:
                     outputs.clear()
+            if kind in ("display_data","update_display_data","execute_result"):
+                display_id=data.get("transient",{}).get("display_id")
+                if display_id:
+                    for previous in displays.get(display_id,[]):
+                        previous["data"]=data["data"]
+                        previous["metadata"]=data["metadata"]
             if kind in ("stream","display_data","execute_result","error"):
                 if clear:
                     outputs.clear()
                     clear=False
                 outputs.append({"output_type":kind,**data})
+                if kind in ("display_data","execute_result") and display_id:
+                    displays.setdefault(display_id,[]).append(outputs[-1])
         results.append({"message":msg,"status":reply["content"]["status"],"outputs":outputs})
         if results[-1]["status"]!="ok":
             break

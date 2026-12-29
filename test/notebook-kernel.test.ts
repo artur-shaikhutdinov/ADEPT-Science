@@ -45,7 +45,13 @@ test(
       project.close();
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     });
-    const cells = ["a=6", "print(a)", "a*7", "1/0", "import time;time.sleep(45)"].map((source, i) => ({
+    const cells = [
+      "a=6\nfrom IPython.display import display\nh=display('before',display_id=True)",
+      "h.update('after')\nprint(a)",
+      "a*7",
+      "1/0",
+      "import time;time.sleep(45)",
+    ].map((source, i) => ({
       cell_type: "code",
       id: "a" + i,
       metadata: {},
@@ -93,6 +99,7 @@ test(
       output.cells.map((c: { execution_count: number | null }) => c.execution_count),
       [1, 2, 3, null, null],
     );
+    assert.equal(output.cells[0].outputs[0].data["text/plain"], "'after'");
     assert.equal(output.cells[2].outputs[0].data["text/plain"], "42");
     assert.equal(output.metadata.adept_run.reportDigest, done.reportDigest);
     assert.deepEqual(project.bytes(digest(bytes)), bytes);

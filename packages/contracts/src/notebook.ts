@@ -1,3 +1,4 @@
+import { scientificPlotSchema } from "./results.ts";
 import { z } from "zod";
 
 const multiline = z.union([z.string(), z.array(z.string())]);
@@ -11,7 +12,15 @@ const cell = z.object({
   metadata,
   source: multiline,
   outputs: z
-    .array(z.object({ output_type: z.string(), text: z.unknown().optional(), data: z.unknown().optional() }))
+    .array(
+      z.object({
+        output_type: z.string(),
+        ename: z.unknown().optional(),
+        evalue: z.unknown().optional(),
+        text: z.unknown().optional(),
+        data: z.unknown().optional(),
+      }),
+    )
     .optional(),
 });
 const notebook = z.object({
@@ -40,7 +49,15 @@ export function inspectNotebook(bytes: Uint8Array) {
       kind: entry.cell_type,
       source: text(entry.source)!,
       provenance: "unknown" as const,
+      plots: (entry.outputs ?? []).flatMap((output, position) => {
+        if (output.output_type !== "display_data" && output.output_type !== "execute_result") return [];
+        const bundle = metadata.safeParse(output.data).data;
+        const plot = scientificPlotSchema.safeParse(bundle?.["application/vnd.adept.plot+json"]).data;
+        return plot ? [{ plot, position }] : [];
+      }),
       outputs: (entry.outputs ?? []).map(output => {
+        if (output.output_type === "error" && typeof output.ename === "string" && typeof output.evalue === "string")
+          return output.ename + ": " + output.evalue;
         if (output.output_type === "stream") return text(output.text);
         if (output.output_type === "display_data" || output.output_type === "execute_result") {
           const data = metadata.safeParse(output.data);

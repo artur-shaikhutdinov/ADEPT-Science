@@ -42,6 +42,34 @@ test("ipynb inspection exposes static text only and retains original bytes indep
   view.exportOriginal().fill(0);
   assert.deepEqual(Buffer.from(view.exportOriginal()), original);
 });
+test("native plot output accepts only validated data and keeps unknown MIME inert", () => {
+  const axis = { semanticId: "x", label: "x", unit: "1" };
+  const chart = {
+    schema: "adept.plot.v1",
+    title: "Trace",
+    xAxis: axis,
+    yAxis: axis,
+    series: [{ id: "a", label: "a", x: [1], y: [2] }],
+  };
+  const output = (payload: unknown) => ({
+    output_type: "display_data",
+    data: { "application/vnd.adept.plot+json": payload, "text/html": "<script/>" },
+  });
+  const [cell] = inspectNotebook(
+    encode([
+      {
+        ...code,
+        outputs: [
+          output({ ...chart, series: [] }),
+          output(chart),
+          { output_type: "error", ename: "ValueError", evalue: "bad input" },
+        ],
+      },
+    ]),
+  ).cells;
+  assert.deepEqual(cell.plots, [{ position: 1, plot: chart }]);
+  assert.deepEqual(cell.outputs, [undefined, undefined, "ValueError: bad input"]);
+});
 test("reject ambiguous identities, unsupported formats and invalid input", () => {
   assert.throws(() => inspectNotebook(encode([code, code])), /Duplicate/);
   assert.throws(() => inspectNotebook(Buffer.from('{"nbformat":3,"nbformat_minor":0,"metadata":{},"cells":[]}')));

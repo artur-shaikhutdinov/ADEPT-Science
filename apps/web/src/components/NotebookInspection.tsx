@@ -1,4 +1,6 @@
 import type { NotebookRun, NotebookEnvironment } from "../../../../packages/contracts/src/browser.ts";
+import { Plot } from "./ScientificPlot/Plot.tsx";
+import { useTranslate } from "../hooks/useTranslate.ts";
 import React from "react";
 import type { Send } from "../lib/dispatcher.ts";
 import {
@@ -29,13 +31,14 @@ export function NotebookInspection({
   locale: Locale;
   rpc?: Send;
 }) {
-  const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
+  const t = useTranslate(locale);
   const [view, setView] = React.useState<{
     saved?: NotebookVersion;
     name: string;
     book: ReturnType<typeof inspectNotebook>;
   }>();
   const [error, setError] = React.useState<"notebook.invalid" | "notebook.size" | "notebook.failure">();
+  const [visiblePlot, showPlot] = React.useState<string>();
   const [position, setPosition] = React.useState(0);
   const request = React.useRef(0);
   const [history, list] = React.useState<NotebookVersion[]>([]);
@@ -340,8 +343,45 @@ export function NotebookInspection({
                 <>
                   <strong>{t("notebook.outputs")}</strong>
                   <pre style={{ overflow: "auto", maxHeight: "30vh" }}>
-                    {cell.outputs.map(value => value ?? t("notebook.hidden")).join("\n")}
+                    {cell.outputs
+                      .map(
+                        (value, index) =>
+                          value ?? (cell.plots.some(p => p.position === index) ? "" : t("notebook.hidden")),
+                      )
+                      .join("\n")}
                   </pre>
+                  {cell.plots.map(({ position: output, plot }) => {
+                    const source = {
+                      notebook: view.name,
+                      versionId: dirty ? undefined : view.saved?.eventId,
+                      digest: dirty ? undefined : view.saved?.digest,
+                      runId: dirty ? undefined : view.saved?.capturedRunId,
+                      cell: position,
+                      output,
+                      warning: t("notebook.static"),
+                    };
+                    const identity = JSON.stringify([
+                      "notebook",
+                      projectId,
+                      view.saved?.eventId ?? request.current,
+                      position,
+                      output,
+                    ]);
+                    return (
+                      <details
+                        key={identity}
+                        className="sci"
+                        open={visiblePlot === identity}
+                        onToggle={e => {
+                          if (e.currentTarget.open) showPlot(identity);
+                          else showPlot(old => (old === identity ? undefined : old));
+                        }}
+                      >
+                        <summary>{plot.title}</summary>
+                        {visiblePlot === identity && <Plot data={plot} t={t} source={source} identity={identity} />}
+                      </details>
+                    );
+                  })}
                 </>
               )}
             </>
