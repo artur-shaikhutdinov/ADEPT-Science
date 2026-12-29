@@ -424,6 +424,7 @@ function controls(action, payload) {
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),
+    notebookCentered: !!byId("notebook-center")?.contains(byId("notebook-inspection")),
     notebookSaved: byId("notebook-history")?.selectedOptions[0]?.textContent ?? "",
     notebookEmpty: byId("notebook-empty")?.textContent ?? "",
     skillDialog: Boolean(byId("skill-dialog")),

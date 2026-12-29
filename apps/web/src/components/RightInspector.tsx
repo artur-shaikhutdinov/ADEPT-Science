@@ -1,5 +1,5 @@
 import { Papers } from "./Papers.tsx";
-import { NotebookInspection } from "./NotebookInspection.tsx";
+
 import { BookOpenText } from "lucide-react";
 import { Compact, Context, ContextInspector } from "./ScientificWorkspace.tsx";
 import { Catalog, EvidenceData } from "./DataTableViewer/Workbench.tsx";
@@ -262,6 +262,8 @@ function StatusBadges4({ locale, st }: { locale: Locale; st: DerivedScientificSt
 
 export function RightInspector(props: Props) {
   const desk = React.useContext(Context);
+  const inspectedTab =
+    desk?.current && !["notebook", "manuscript"].includes(desk.current.left.kind) ? desk.current : undefined;
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   const [sourceExpanded, setSourceExpanded] = React.useState(false);
@@ -661,10 +663,8 @@ export function RightInspector(props: Props) {
           </section>
         )}
 
-        {props.tab === "evidence" && desk?.current && desk.current.left.kind !== "manuscript" && (
-          <ContextInspector key={desk.current.key} tab={desk.current} />
-        )}
-        {props.tab === "evidence" && (!desk?.current || desk.current.left.kind === "manuscript") && (
+        {props.tab === "evidence" && inspectedTab && <ContextInspector key={inspectedTab.key} tab={inspectedTab} />}
+        {props.tab === "evidence" && !inspectedTab && (
           <>
             {props.dataClient && props.dataProject && (
               <Catalog
@@ -1241,11 +1241,30 @@ export function RightInspector(props: Props) {
         )}
 
         <div hidden={props.tab !== "notebook"}>
-          <NotebookInspection
-            key={summaryProjectId}
-            locale={props.locale}
-            rpc={desk?.pid && desk.pid === summaryProjectId ? requestsOf(desk.client, desk.pid) : undefined}
-          />
+          {desk &&
+            desk.pid === summaryProjectId &&
+            (desk.current?.left.kind === "notebook" ? (
+              <button onClick={() => desk.chat()}>← {desk.t("stand.Backtochat")}</button>
+            ) : (
+              <>
+                <button
+                  data-testid="notebook-expand"
+                  onClick={() =>
+                    desk.pid &&
+                    desk.open({
+                      projectId: desk.pid,
+                      kind: "notebook",
+                      digest: "notebook",
+                      artifactId: "notebook",
+                      label: desk.t("notebook.title"),
+                    })
+                  }
+                >
+                  ↖ {desk.t("stand.Openincenter")}
+                </button>
+                <div ref={desk.notebookSlot} />
+              </>
+            ))}
         </div>
       </div>
     </aside>

@@ -146,14 +146,10 @@ test("FUN-04: the window does not show the notebook trace that ships with the ap
     .filter(file => /project\.notebook|fixtures\//.test(fs.readFileSync(path.join(src, file), "utf8")));
   assert.deepEqual(asks, []);
   const inspector = fs.readFileSync(path.join(src, "components/RightInspector.tsx"), "utf8");
-  assert.match(
-    inspector,
-    /<div hidden=\{props\.tab !== "notebook"\}>\s*<NotebookInspection\s+key=\{summaryProjectId\}/,
-  );
-  assert.match(
-    inspector,
-    /rpc=\{desk\?\.pid && desk\.pid === summaryProjectId \? requestsOf\(desk\.client, desk\.pid\) : undefined\}/,
-  );
+  assert.ok(inspector.includes('data-testid="notebook-expand"'));
+  const desk = fs.readFileSync(path.join(src, "components/ScientificWorkspace.tsx"), "utf8");
+  assert.ok(desk.includes('data-testid="notebook-center"'));
+  assert.ok(desk.includes("pid && client ? requestsOf(client, pid) : undefined"));
   const preview = fs.readFileSync(path.join(src, "components/NotebookInspection.tsx"), "utf8");
   assert.match(preview, /data-testid=\{view \? "notebook-inspection" : "notebook-empty"\}/);
   assert.doesNotMatch(preview, /dangerouslySetInnerHTML|\.innerHTML|<iframe/);

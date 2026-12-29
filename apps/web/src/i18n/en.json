@@ -188,6 +188,7 @@
   "inspector.objWaived": "Waived",
   "inspector.objRejected": "Rejected",
   "inspector.notebookEmpty": "No notebook trace",
+  "notebook.title": "Notebook",
   "notebook.static": "Local preview without kernel execution. Saved results have unknown provenance.",
   "notebook.new": "New notebook",
   "notebook.history": "Revision history",

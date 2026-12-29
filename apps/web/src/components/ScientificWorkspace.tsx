@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { NotebookInspection } from "./NotebookInspection.tsx";
 import { Editor } from "./Papers.tsx";
 import { ChevronLeft, ChevronRight, X, ArrowLeft, ArrowRight, Loader2 } from "lucide-react";
 import { captureScienceViews, restoreScienceViews } from "../lib/scientificSelection.ts";
@@ -70,6 +72,7 @@ type DeskProviderProps = DeskProps & {
   setRailOpen: (open: boolean) => void;
 };
 export type DeskValue = DeskProps & {
+  notebookSlot: React.RefCallback<HTMLDivElement>;
   open: (left: Ref, compare?: boolean) => void;
   /** Undefined while the chat is on the screen. */
   current: Tab | undefined;
@@ -99,6 +102,7 @@ function useDesk(): DeskValue {
 }
 function displayName(t: Translate, item?: Ref | null) {
   if (!item) return "";
+  if (item.kind === "notebook") return t("notebook.title");
   if (item.kind === "manuscript") return item.label;
   const id = item.attemptId ?? t("common.rev", { rev: item.revision! });
   return id === item.label ? id : id + " · " + item.label;
@@ -182,6 +186,14 @@ export function DeskProvider({
   setRailOpen,
   openAttempt,
 }: DeskProviderProps) {
+  // Keep a single editor mounted when moving between the rail and the center.
+  const [surface] = useState(() => (typeof document === "undefined" ? null : document.createElement("div")));
+  const notebookSlot = React.useCallback(
+    (el: HTMLDivElement | null) => {
+      if (el && surface) el.appendChild(surface);
+    },
+    [surface],
+  );
   const storage = "adept.scientificWorkspace.v2:" + pid;
   const [state, set] = useState(() => readState(storage)),
     [closed, remember] = useState<Tab>();
@@ -227,7 +239,14 @@ export function DeskProvider({
     manager.select({
       projectId: pid,
       threadId: current.thread ?? tid,
-      objectKind: current.left.kind === "manuscript" ? "manuscript_fragment" : current.compare ? "compare" : "artifact",
+      objectKind:
+        current.left.kind === "notebook"
+          ? "notebook"
+          : current.left.kind === "manuscript"
+            ? "manuscript_fragment"
+            : current.compare
+              ? "compare"
+              : "artifact",
       objectId: current.left.attemptId ?? current.left.datasetId ?? current.left.digest,
       artifactId: current.left.artifactId,
       inspectorTab: "evidence",
@@ -263,7 +282,13 @@ export function DeskProvider({
               ...compact,
               mode: "center",
               objectKind:
-                next.left.kind === "manuscript" ? "manuscript_fragment" : next.compare ? "compare" : "artifact",
+                next.left.kind === "notebook"
+                  ? "notebook"
+                  : next.left.kind === "manuscript"
+                    ? "manuscript_fragment"
+                    : next.compare
+                      ? "compare"
+                      : "artifact",
               objectId: next.left.attemptId ?? next.left.datasetId ?? next.left.digest,
               artifactId: next.left.artifactId,
               workspaceTabId: key,
@@ -403,6 +428,7 @@ export function DeskProvider({
   return (
     <Context.Provider
       value={{
+        notebookSlot,
         pid,
         tid,
         client,
@@ -430,7 +456,18 @@ export function DeskProvider({
         inspect,
       }}
     >
-      <FieldLocale.Provider value={locale}>{children}</FieldLocale.Provider>
+      <FieldLocale.Provider value={locale}>
+        {children}
+        {surface &&
+          createPortal(
+            <NotebookInspection
+              projectId={pid}
+              locale={locale}
+              rpc={pid && client ? requestsOf(client, pid) : undefined}
+            />,
+            surface,
+          )}
+      </FieldLocale.Provider>
     </Context.Provider>
   );
 }
@@ -750,7 +787,7 @@ export function Desk({ children }: { children: React.ReactNode }) {
         <section className="desk sci d-body">
           <div className="sc-row">
             <button onClick={() => chat()}>← {t("stand.Backtochat")}</button>
-            {!current.compare && current.left.kind !== "manuscript" && (
+            {!current.compare && current.left.kind !== "notebook" && current.left.kind !== "manuscript" && (
               <button onClick={() => open(current.left, true)}>{t("stand.Compare")}</button>
             )}
             <button
@@ -794,7 +831,9 @@ export function Desk({ children }: { children: React.ReactNode }) {
           )}
           <div
             className="d-scroll"
-            key={current.left.kind === "manuscript" ? current.key : current.key + epoch}
+            key={
+              current.left.kind === "notebook" || current.left.kind === "manuscript" ? current.key : current.key + epoch
+            }
             onClick={e => {
               const cell = (e.target as HTMLElement).closest("td");
               if (cell) {
@@ -803,7 +842,9 @@ export function Desk({ children }: { children: React.ReactNode }) {
               }
             }}
           >
-            {current.left.kind === "manuscript" ? (
+            {current.left.kind === "notebook" ? (
+              <div ref={desk.notebookSlot} data-testid="notebook-center" />
+            ) : current.left.kind === "manuscript" ? (
               pid &&
               client && <Editor key={current.left.digest} id={current.left.digest} desk={{ ...desk, pid, client }} />
             ) : current.compare ? (

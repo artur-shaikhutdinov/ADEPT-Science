@@ -20,7 +20,15 @@ function encode(bytes: Uint8Array) {
   for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(binary);
 }
-export function NotebookInspection({ locale, rpc }: { locale: Locale; rpc?: Send }) {
+export function NotebookInspection({
+  locale,
+  rpc,
+  projectId,
+}: {
+  projectId: string | null;
+  locale: Locale;
+  rpc?: Send;
+}) {
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
   const [view, setView] = React.useState<{
     saved?: NotebookVersion;
@@ -35,12 +43,37 @@ export function NotebookInspection({ locale, rpc }: { locale: Locale; rpc?: Send
   const [editing, edit] = React.useState<string>();
   const [dirty, mark] = React.useState(false);
   const online = !!rpc;
+  const storage = "adept.notebook.cursor:" + projectId;
+  React.useEffect(() => {
+    if (!projectId || !view?.saved || dirty) return;
+    try {
+      localStorage.setItem(storage, JSON.stringify({ eventId: view.saved.eventId, position }));
+    } catch {
+      /* Navigation preferences are optional. */
+    }
+  }, [projectId, view?.saved, position, dirty]);
   React.useEffect(() => {
     let active = true;
     const current = request.current;
     void rpc?.("notebook.history").then(
       rows => {
-        if (active && request.current === current) list(rows);
+        if (active && request.current === current) {
+          list(rows);
+          if (current !== 0 || !projectId) return;
+          try {
+            const cursor = JSON.parse(localStorage.getItem(storage) ?? "null");
+            const saved = rows.find(r => r.eventId === cursor?.eventId);
+            if (saved)
+              void load(
+                saved,
+                Number.isSafeInteger(cursor.position) && cursor.position >= 0 && cursor.position < saved.cells
+                  ? cursor.position
+                  : 0,
+              );
+          } catch {
+            /* Ignore damaged cursor settings. */
+          }
+        }
       },
       () => {
         if (active) setError("notebook.failure");
@@ -79,7 +112,7 @@ export function NotebookInspection({ locale, rpc }: { locale: Locale; rpc?: Send
     setError(undefined);
     setView({ ...view, book: inspectNotebook(bytes) });
   }
-  async function load(row: NotebookVersion) {
+  async function load(row: NotebookVersion, index = 0) {
     if (!rpc) return;
     ++request.current;
     wait(true);
@@ -95,7 +128,7 @@ export function NotebookInspection({ locale, rpc }: { locale: Locale; rpc?: Send
       }
       if ((await sha(bytes)) !== row.digest) throw Error();
       setView({ name: row.name, book: inspectNotebook(bytes), saved: row });
-      setPosition(0);
+      setPosition(index);
       mark(false);
     } catch {
       setError("notebook.failure");

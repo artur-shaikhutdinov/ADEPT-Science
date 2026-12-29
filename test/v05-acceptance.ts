@@ -479,6 +479,16 @@ try {
     assert.match(preview.second, /second cell/);
     await win.run("click", "notebook-save");
     await win.state(s => s.notebookSaved.includes("v1"), "Notebook revision persisted to the opened project");
+    await win.run("click", "notebook-expand");
+    await win.state(
+      s => s.notebookCentered && s.notebookSaved.includes("v1"),
+      "Notebook follows the active workspace tab",
+    );
+    await win.run("click", "desk-chat");
+    await win.state(
+      s => !s.notebookCentered && s.notebookSaved.includes("v1"),
+      "Notebook retains revision in inspector",
+    );
     record("pr-b2-graph-diff-notebook", {
       nonGitSeparated: nonGitDiff.hasNotGitPill,
       notebookEmpty: nbState.notebookEmpty,
