@@ -2,6 +2,8 @@
 
 Use an isolated conda-forge prefix with r-base, r-irkernel, r-renv and a
 Python client with jupyter_client. Pass micromamba.exe and prefix paths.
+Alternatively pass --julia and julia.exe with JULIA_PROJECT set to an
+isolated, precompiled IJulia project.
 This checks a local loopback session, not sandbox enforcement.
 """
 
@@ -22,7 +24,7 @@ def execute(client, source):
     mid = client.execute(source, allow_stdin=False)
     reply = client.get_shell_msg(timeout=10)
     if reply["parent_header"].get("msg_id") != mid or reply["content"]["status"] != "ok":
-        raise RuntimeError("Unexpected IRkernel reply")
+        raise RuntimeError("Unexpected kernel reply")
     results = []
     deadline = monotonic() + 10
     while monotonic() < deadline:
@@ -40,7 +42,7 @@ def execute(client, source):
     raise TimeoutError("No matching idle event")
 
 
-def probe(root):
+def prepare_r(root):
     base = [str(Path(sys.argv[1]).resolve(strict=True)), "--no-rc", "run",
             "-p", str(Path(sys.argv[2]).resolve(strict=True))]
     env = dict(os.environ, LC_ALL="C", R_USER=str(root), R_LIBS_USER=str(root / "lib"))
@@ -57,23 +59,37 @@ def probe(root):
                  ["INSTALL", "-l", "lib", "adeptprobe_0.1.0.tar.gz"]]:
         subprocess.run(base + ["R", "CMD"] + args, cwd=root, env=env, timeout=90, check=True)
 
+    return (base + ["Rscript", "--vanilla", "-e", "IRkernel::main()"], env,
+            "library(adeptprobe); stopifnot(period(4) == pi); k <- 9",
+            "stopifnot(abs(period(k)-2*pi/3)<1e-12); period(k)")
+
+
+def probe(root):
+    if sys.argv[1] == "--julia":
+        project = Path(os.environ["JULIA_PROJECT"]).resolve(strict=True)
+        command = [str(Path(sys.argv[2]).resolve(strict=True)), "--startup-file=no",
+                   f"--project={project}", "-e", "using IJulia; IJulia.run_kernel()"]
+        env = dict(os.environ, JULIA_PKG_OFFLINE="true")
+        first = "period(k) = 2π/sqrt(k); @assert period(4) == Float64(π); k = 9;"
+        second = "@assert abs(period(k)-2π/3)<1e-12; period(k)"
+    else:
+        command, env, first, second = prepare_r(root)
     connection, _ = write_connection_file(str(root / "kernel.json"), ip="127.0.0.1",
                                           key=secrets.token_hex(32).encode())
     client = BlockingKernelClient(connection_file=connection)
     client.load_connection_file()
-    proc = subprocess.Popen(base + ["Rscript", "--vanilla", "-e", "IRkernel::main()", connection],
-                            cwd=root, env=env)
+    proc = subprocess.Popen(command + [connection], cwd=root, env=env)
     try:
         client.start_channels()
-        client.wait_for_ready(timeout=25)
-        execute(client, "library(adeptprobe); stopifnot(period(4) == pi); k <- 9")
-        values = execute(client, "stopifnot(abs(period(k)-2*pi/3)<1e-12); period(k)")
+        client.wait_for_ready(timeout=60)
+        execute(client, first)
+        values = execute(client, second)
         if len(values) != 1 or "2.094395" not in values[0]:
             raise RuntimeError("Missing or incorrect period")
         client.shutdown()
         if proc.wait(timeout=10) != 0:
-            raise RuntimeError("Abnormal IRkernel exit")
-        print("IRkernel period:", values[0])
+            raise RuntimeError("Abnormal kernel exit")
+        print("Kernel period:", values[0])
     finally:
         client.stop_channels()
         if proc.poll() is None:
@@ -83,6 +99,6 @@ def probe(root):
 
 if __name__ == "__main__":
     if os.name != "nt" or len(sys.argv) != 3:
-        raise SystemExit("Usage on Windows: python v064-r-probe.py MICROMAMBA PREFIX")
-    with tempfile.TemporaryDirectory(prefix="ADEPT R ") as directory:
+        raise SystemExit("Usage on Windows: python v064-jupyter-loopback-probe.py MICROMAMBA PREFIX | --julia JULIA")
+    with tempfile.TemporaryDirectory(prefix="ADEPT kernel ") as directory:
         probe(Path(directory))
