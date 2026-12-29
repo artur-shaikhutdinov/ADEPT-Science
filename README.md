@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/096a489d-8bd9-4b72-ba30-d221c48e43ad
 
 ## Milestone Progress (3-OS CI Verified)
 
-Every milestone is verified across **Windows (`windows-latest`), Linux (`ubuntu-latest`), and macOS (`macos-latest`)** in GitHub Actions:
+Completed milestones are verified across **Windows (`windows-latest`), Linux (`ubuntu-latest`), and macOS (`macos-latest`)** in GitHub Actions.
 
 | Milestone | Status | Delivered Scope | CI |
 |---|---|---|---|
@@ -37,7 +37,8 @@ Every milestone is verified across **Windows (`windows-latest`), Linux (`ubuntu-
 | **V-06.2** | Complete (`PR #31`–`#32`) | Host-persisted `HostConfigStore`, native 3-OS Keychain (`adept-win-keychain.exe` / `security` / `secret-tool`), per-harness env isolation, `StreamingSecretScrubber`, full-lifecycle `supervised` ceiling, portable conformance agents & 7-tab `SettingsView` | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
 | **V-06.3** | Complete (`PR #33`–`#45`, `#48`) | Task-scoped `Plan Gate` & revisions (`V-06.3-A`); V2 scientific store & manuscript bindings (`V-06.3-B`); indexed datasets, charts, fits & vector PDF export (`V-06.3-C`); Scientific Workbench & cross-project table comparisons (`V-06.3-D`); linked manuscripts, 8 LaTeX templates, Tectonic PDF, PDF.js reader & Zotero sync (`V-06.3-E`) | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
 | **V-06 Audit & Hardening** | Complete (`PR #47`, `#52`, `#54`, `#67`–`#214`) | Security hardening (`SEC-01`–`SEC-06`: `adept://app` scheme, Origin/Host allow-lists, Linux systemd cgroup v2 caps, sandboxed read-only `git` & `ProjectTrustStore`), `R0`–`R6` refactor (Prettier, `oxlint`, global `strict: true`, 216 typed RPC methods, modular `handlers/`, decomposed `App.tsx`, structured host logging), `v0.0.1` pre-release packaging (`PR #94`), withdrawable review decisions, persistent agent session resume, constant-`y` metrology hardening & fast docs-only CI | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
-| **V-06.4 – V-06.6** | Planned | `SkillRegistry`, Git Worktrees, reproducible environments, streaming `.adept.tar.gz` transfers, 4 reference tasks (incl. Lean 4 & NumPy/PyTorch), and Manuscript Studio v2 | — |
+| **V-06.4** | In progress from [PR #215](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/215) | Read-only project skill discovery, interrupted Git apply detection, notebook provenance and local Jupyter preview. Managed environments, isolated kernel execution and Lean verification remain in development. | [Preliminary Clean-Room checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/52355004691) |
+| **V-06.5 – V-06.6** | Planned | Streaming `.adept.tar.gz` transfers, 4 reference tasks (incl. Lean 4 & NumPy/PyTorch), and Manuscript Studio v2 | — |
 | **V-07** | Planned | `zh-CN` UI localization, honest 10-harness qualification matrix (`conformancePassed` vs `liveVerified`), and audited 3-OS offline TeX distribution | — |
 
 ### Release Roadmap (`v0.0.1` → `v0.1.x`)
