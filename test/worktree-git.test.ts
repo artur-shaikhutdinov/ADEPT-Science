@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Project } from "../packages/storage/src/index.ts";
-import { createWorktree, previewWorktree } from "../apps/server/src/worktrees.ts";
+import { inWorktree, createWorktree, previewWorktree } from "../apps/server/src/worktrees.ts";
 import { previewGit, confirmGit } from "../apps/server/src/worktree-git.ts";
 
 test("Git integration records author and experiment separately, preserving excluded and staged edits", async t => {
@@ -82,6 +82,15 @@ test("Git integration records author and experiment separately, preserving exclu
   });
   await assert.rejects(approve(merge), /simulated crash/);
   interrupted.mock.restore();
+  await assert.rejects(
+    inWorktree(ctx, worktreeId, async () => {}),
+    /needs recovery/,
+  );
+  const lock = path.join(root, ".git", "index.lock");
+  fs.copyFileSync(path.join(root, ".git", "index"), lock);
+  await assert.rejects(previewGit(ctx, worktreeId), /Another Git index lock/);
+  assert.ok(fs.existsSync(lock));
+  fs.unlinkSync(lock);
   const recovery = await previewGit(ctx, worktreeId);
   assert.equal(recovery.recovery, "complete");
   await approve(recovery);

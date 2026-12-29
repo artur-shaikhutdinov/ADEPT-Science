@@ -1,6 +1,7 @@
+import { createReadStream } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, unlink, open, rename, realpath, copyFile } from "node:fs/promises";
+import { lstat, readFile, writeFile, mkdtemp, rm, unlink, open, rename, realpath, copyFile } from "node:fs/promises";
 import {
   canonical,
   digest,
@@ -22,6 +23,7 @@ import {
   fingerprint,
   replaceFile,
   checkpoints,
+  requireSettledGit,
   type WorktreeContext,
 } from "./worktrees.ts";
 import { publish, hash } from "./data.ts";
@@ -30,6 +32,7 @@ const oid = (s: string) => gitIntent.shape.target.parse(s.trim());
 const safeRef = (id: string) => "refs/heads/adept-integration/" + id;
 async function prepare(ctx: WorktreeContext, id: string, dir: string) {
   const { project } = ctx;
+  requireSettledGit(project);
   const { primary, branch, info } = await managedDirectory(ctx, id);
   if (checkpoints(project).some(c => c.status === "pending")) conflict("A checkpoint needs recovery");
   const aborted = new Set(
@@ -132,6 +135,23 @@ export async function previewGit(ctx: WorktreeContext, id: string) {
   }
 }
 
+// A matching index hash alone cannot distinguish our crash residue from a
+// different Git client staging the same bytes. Keep ownership outside the project.
+function marker(ctx: WorktreeContext, primary: string, reviewDigest: string) {
+  return path.join(ctx.hostDir, "index-owner-" + digest(canonical([primary, reviewDigest])));
+}
+async function identity(lock: string) {
+  const stat = await lstat(lock, { bigint: true });
+  return lockId(stat);
+}
+function lockId(stat: import("node:fs").BigIntStats) {
+  if (!stat.isFile() || stat.nlink !== 1n || !stat.ino) conflict("Unexpected Git index lock");
+  return [stat.dev, stat.ino, stat.birthtimeNs].join("/");
+}
+async function verifyOwnership(lock: string, owner: string) {
+  const current = await identity(lock);
+  if (current !== (await readFile(owner, "utf8").catch(() => null))) conflict("Another Git index lock exists");
+}
 // Install only the reviewed paths in a copy of the current index. Preserve
 // unrelated staged entries and their working bytes across the fast-forward.
 async function integrate(
@@ -152,10 +172,15 @@ async function integrate(
   const scratch = path.join(dir, "staged");
   const staged = await createAsyncGitRunner(primary, { scratchIndex: scratch });
   const lock = index + ".lock";
+  const owner = marker(ctx, primary, plan.reviewDigest);
   const handle = await open(lock, "wx");
+  let ours = false;
+  let fileId: string | undefined;
   let installed = false;
   try {
-    await handle.close();
+    fileId = lockId(await handle.stat({ bigint: true }));
+    await writeFile(owner, fileId, { flag: "wx", mode: 0o600 });
+    ours = true;
     const before = await publish(ctx.project, index);
     await copyFile(index, scratch);
     if ((await hash(scratch)) !== before) conflict("Index changed during merge");
@@ -175,7 +200,10 @@ async function integrate(
     await unchanged();
     if ((await diffWorktree(ctx, plan.worktreeId)).reviewDigest !== diff.reviewDigest)
       conflict("Working files changed");
-    await copyFile(scratch, lock);
+    await verifyOwnership(lock, owner);
+    await handle.writeFile(createReadStream(scratch));
+    await handle.sync();
+    await handle.close();
     if ((await hash(lock)) !== after) conflict("Invalid target index");
     record([before, after]);
     const written = [];
@@ -195,9 +223,16 @@ async function integrate(
       throw error;
     }
     installed = true;
+    await verifyOwnership(lock, owner);
+    if ((await hash(lock)) !== after) conflict("Index lock changed");
     await rename(lock, index);
+    await unlink(owner).catch(() => {});
   } finally {
-    if (!installed) await unlink(lock).catch(() => {});
+    await handle.close();
+    if (!installed && fileId && (await identity(lock)) === fileId) {
+      await unlink(lock);
+      if (ours) await unlink(owner);
+    }
   }
 }
 
@@ -320,6 +355,7 @@ async function interrupted(ctx: WorktreeContext, id: string) {
   const undo: typeof data.files = [];
   const index = path.join(primary, ".git", "index"),
     lock = index + ".lock";
+  const owner = marker(ctx, primary, data.reviewDigest);
   let locked = false;
   if (merge) {
     if ((await realpath(index)) !== index) conflict("Unexpected primary index location");
@@ -327,6 +363,7 @@ async function interrupted(ctx: WorktreeContext, id: string) {
     const actual = await hash(index);
     try {
       if ((await realpath(lock)) !== lock || (await hash(lock)) !== after) conflict("Another Git index lock exists");
+      await verifyOwnership(lock, owner);
       locked = true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
@@ -363,9 +400,11 @@ async function interrupted(ctx: WorktreeContext, id: string) {
       if (merge) {
         for (const file of undo) await replaceFile(project, primary, file, true);
         if (locked) {
+          await verifyOwnership(lock, owner);
           if ((await hash(lock)) !== data.objects.at(-1)) conflict("Index lock changed");
           if (completed) await rename(lock, index);
           else await unlink(lock);
+          await unlink(owner).catch(() => {});
         }
       }
       const commit = head ?? data.base;

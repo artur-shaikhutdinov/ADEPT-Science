@@ -148,6 +148,15 @@ export function checkpoints(project: Project) {
   }
   return [...rows.values()].reverse();
 }
+// Integration changes the primary HEAD and index shared by every experiment.
+export function requireSettledGit(project: Project) {
+  const pending = new Set<string>();
+  for (const e of project.events) {
+    if (e.type === "WorktreeGitIntent") pending.add(e.eventId);
+    if (e.type === "WorktreeGitCompleted") pending.delete(String(e.data.intentId));
+  }
+  if (pending.size) conflict("An interrupted Git operation needs recovery");
+}
 export type WorktreeContext = { project: Project; root: string; hostDir: string; trusted: boolean };
 
 // Disallow removal while an agent is being started, including the interval
@@ -158,6 +167,7 @@ export async function inWorktree<T>(
   id: string,
   launch: (target: { id: string; directory: string; validate: () => Promise<void> }) => Promise<T>,
 ) {
+  requireSettledGit(ctx.project);
   const set = opening.get(ctx.project) ?? new Set<string>();
   if (creating.has(ctx.project) || set.has(id)) conflict("Worktree is busy");
   opening.set(ctx.project, set);
@@ -168,6 +178,7 @@ export async function inWorktree<T>(
       id,
       directory: branch,
       validate: async () => {
+        requireSettledGit(ctx.project);
         if ((await managedDirectory(ctx, id)).branch !== branch) conflict("Changed worktree");
       },
     });
@@ -346,6 +357,7 @@ export async function restoreCheckpoint(ctx: WorktreeContext, checkpointId: stri
   const { project } = ctx;
   if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
   if (project.hasRequest(requestId)) return receipt(project, checkpointId, "restored", requestId);
+  requireSettledGit(project);
   if (creating.has(project)) conflict("Worktree operation in progress");
   creating.add(project);
   try {
@@ -371,6 +383,7 @@ export async function applyWorktree(
 ): Promise<ApplyReceipt> {
   const { project } = ctx;
   if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
+  requireSettledGit(project);
   if (creating.has(project)) conflict("Worktree operation in progress");
   creating.add(project);
   try {
@@ -474,6 +487,7 @@ export async function createWorktree(
       throw new ServiceError("REQUEST_ID_REUSED", "Different worktree request");
     return worktrees(project).get(String(prior.data.worktreeId))!;
   }
+  requireSettledGit(project);
   if (creating.has(project)) conflict("A worktree is being created");
   creating.add(project);
   try {
@@ -550,6 +564,7 @@ export async function removeWorktree(ctx: WorktreeContext, target: WorktreeRemov
       throw new ServiceError("REQUEST_ID_REUSED", "Different removal request");
     return { ...data, eventId: prior.eventId };
   }
+  requireSettledGit(project);
   if (
     creating.has(project) ||
     opening.get(project)?.has(data.worktreeId) ||
