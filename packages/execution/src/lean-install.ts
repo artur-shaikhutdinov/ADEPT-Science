@@ -32,8 +32,14 @@ export async function installLean(hostDir: string, signal?: AbortSignal) {
       throw new Error("Lean control theorem failed: " + (receipt.error ?? receipt.status));
     return { version, executableSha256, sandbox: receipt.sandbox };
   };
-  if (fs.existsSync(installed))
+  const lake = process.platform === "win32" ? "bin/lake.exe" : "bin/lake";
+  const existing = fs.existsSync(installed);
+  const receipt = path.join(installed, "lake.sha256");
+  if (existing && fs.existsSync(receipt)) {
+    if ((await fileDigest(path.join(installed, lake), signal)) !== fs.readFileSync(receipt, "utf8").trim())
+      throw Error("Lake executable digest mismatch");
     return activate(installed, fs.readFileSync(path.join(installed, "lean.sha256"), "utf8").trim());
+  }
   if (!fs.existsSync(archive))
     await download(
       "https://github.com/leanprover/lean4/releases/download/v" + version + "/" + file,
@@ -47,6 +53,19 @@ export async function installLean(hostDir: string, signal?: AbortSignal) {
     await extract(archive, stage, signal);
     const prefix = path.join(stage, folder);
     const executableSha256 = await fileDigest(path.join(prefix, exe), signal);
+    const lakeDigest = await fileDigest(path.join(prefix, lake), signal);
+    // Upgrade an existing pre-Lake installation only against the verified release archive.
+    if (existing) {
+      if (
+        (await fileDigest(path.join(installed, lake), signal)) !== lakeDigest ||
+        fs.readFileSync(path.join(installed, "lean.sha256"), "utf8").trim() !== executableSha256
+      )
+        throw Error("Lean toolchain differs from release");
+      const result = await activate(installed, executableSha256);
+      fs.writeFileSync(receipt, lakeDigest, { flag: "wx" });
+      return result;
+    }
+    fs.writeFileSync(path.join(prefix, "lake.sha256"), lakeDigest, { flag: "wx" });
     const result = await activate(prefix, executableSha256);
     fs.writeFileSync(path.join(prefix, "lean.sha256"), executableSha256, { flag: "wx" });
     signal?.throwIfAborted();

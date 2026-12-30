@@ -245,6 +245,16 @@ pnpm desktop            # Launch thin Electron 45 desktop app
 pnpm package            # Build desktop package via electron-builder
 ```
 
+### Isolated project checks in V-06.4
+
+Run `pnpm adept lean install` to prepare Lean and Lake. Existing Lean installations acquire their Lake digest from the checked release archive. For a local project with an entry point and one imported module, run
+
+```sh
+pnpm adept lean lake /path/to/project Check.lean lakefile.toml Model.lean
+```
+
+List each required module explicitly with a relative path. The command stages the selected sources in a fresh sandbox with no network or existing `.lake` cache. The report includes the tool and source hashes, compiler diagnostics and elapsed time. A successful build alone does not certify a theorem.
+
 ### CLI Inspection & Harness Probing
 
 ```sh

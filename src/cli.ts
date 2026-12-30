@@ -2,7 +2,8 @@ import { registerNative, nativeDiff, nativeVersions, restoreNative } from "../pa
 import { installKernel } from "../packages/execution/src/kernel-install.ts";
 import { skillPortability } from "../packages/domain/src/skill-selection.ts";
 import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
-import { installLean } from "../packages/execution/src/lean-install.ts";
+import { checkLakeProject } from "../packages/execution/src/lake.ts";
+import { installLean, version as leanVersion } from "../packages/execution/src/lean-install.ts";
 import { resolveHostDir } from "../packages/contracts/src/host-dir.ts";
 import { verifyPublication } from "../apps/server/src/publication.ts";
 import { randomUUID } from "node:crypto";
@@ -228,6 +229,16 @@ async function runCommand(cmd: string, args: string[]) {
   if (cmd === "notebook" && args[0] === "register-julia" && args.length === 4)
     return registerNative(resolveHostDir(), "julia", args[1], args[2], args[3]);
   if (cmd === "notebook" && args.length === 1 && args[0] === "install-python") return installKernel(resolveHostDir());
+  if (cmd === "lean" && args[0] === "lake" && args.length >= 4) {
+    const host = resolveHostDir();
+    return checkLakeProject(
+      path.join(host, "toolchains", "lean-" + leanVersion),
+      host,
+      args[1],
+      args[2],
+      args.slice(3),
+    );
+  }
   if (cmd === "lean" && args.length === 1 && args[0] === "install") return installLean(resolveHostDir());
   if (cmd === "publication" && args[0] === "verify" && args[1]) return verifyPublication(args[1]);
   if (cmd === "restore") {
@@ -782,7 +793,10 @@ async function runCommand(cmd: string, args: string[]) {
       case "lean": {
         const [action, root, attemptId, artifactId] = args;
         if (!root || !attemptId || !artifactId || args.length !== 4 || !["check", "latest"].includes(action))
-          throw new ServiceError("INVALID_REQUEST", "adept lean install | check|latest PROJECT ATTEMPT ARTIFACT");
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "adept lean install | lake ROOT ENTRY CONFIG [MODULE...] | check|latest PROJECT ATTEMPT ARTIFACT",
+          );
         const { projectId } = await openProject(client, root);
         const ev = await client.request("graph.evidence.get", { attemptId }, { projectId });
         const proof = ev.manifest.artifacts.find(a => a.artifactId === artifactId);
