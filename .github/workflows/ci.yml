@@ -247,12 +247,17 @@ jobs:
           if ($LASTEXITCODE) { throw "Julia registration failed" }
           "ADEPT_TEST_NATIVE_KERNELS=$env:ADEPT_HOST_DIR" | Add-Content $env:GITHUB_ENV
 
-      - name: Verify package build and cancellation of live R and Julia process trees
+      - name: Verify isolated R source package build
         if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           node scripts/v064-r-source-probe.ts
           if ($LASTEXITCODE) { throw "R package control failed" }
+
+      - name: Verify cancellation of Python, R and Julia process trees
+        if: steps.changes.outputs.docs_only != 'true'
+        shell: pwsh
+        run: |
           node scripts/v064-native-cancel.ts
           if ($LASTEXITCODE) { throw "Kernel process tree survived cancellation" }
 

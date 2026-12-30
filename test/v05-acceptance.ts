@@ -371,7 +371,11 @@ try {
 
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "open-skills");
-    await win.state(s => s.skillPinReady && !s.skillRunReady, "Review the built-in method before use");
+    const previewSkill = await win.state(
+      s => s.skillPinReady && !s.skillRunReady,
+      "Review the built-in method before use",
+    );
+    assert.match(previewSkill.skillTransferPreview, /Matching ADEPT version required/);
     await win.run("click", "skill-pin");
     await win.state(s => s.skillRunReady && !s.skillOutput, "Pinning alone does not run a skill");
     await win.run("click", "skill-run");

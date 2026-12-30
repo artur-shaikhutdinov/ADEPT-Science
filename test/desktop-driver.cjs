@@ -432,6 +432,7 @@ function controls(action, payload) {
     notebookSaved: byId("notebook-history")?.selectedOptions[0]?.textContent ?? "",
     notebookEmpty: byId("notebook-empty")?.textContent ?? "",
     skillDialog: Boolean(byId("skill-dialog")),
+    skillTransferPreview: byId("skill-portability-preview")?.textContent ?? "",
     skillPinReady: byId("skill-pin")?.disabled === false,
     skillRunReady: byId("skill-run")?.disabled === false,
     skillOutput: byId("skill-output")?.textContent ?? "",
