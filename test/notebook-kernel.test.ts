@@ -10,6 +10,7 @@ import { Project } from "../packages/storage/src/index.ts";
 import { upload, save } from "../apps/server/src/notebooks.ts";
 import {
   environments,
+  compareCapture,
   captureRun,
   startBatch,
   notebookRun,
@@ -94,7 +95,8 @@ test(
     assert.equal(done.controls?.[0].widget.variable, "slider");
     const original = done.controls![0].widget;
     assert.ok(original.kind === "IntSlider");
-    const snap = insertParameter(bytes, 0, { ...original, value: 9 }, "new-parameter");
+    const portable = Buffer.from(JSON.stringify({ ...JSON.parse(bytes.toString()), cells: cells.slice(0, 3) }));
+    const snap = insertParameter(portable, 0, { ...original, value: 9 }, "new-parameter");
     upload(project, "snap", 0, Buffer.from(snap).toString("base64"));
     const v = save(project, "snap", "snapshot-version", {
       notebookId: randomUUID(),
@@ -106,6 +108,23 @@ test(
     const replay = startBatch(project, installed, "snapshot-replay", { versionId: v.eventId, positions: [0, 1, 2, 3] });
     while (kernelBusy(project)) await new Promise(r => setTimeout(r, 50));
     assert.match(notebookRun(project, v.eventId, replay.runId).output!, /\[4\] ok\s+63/);
+    const copy = captureRun(project, v.eventId, replay.runId, "named", "Slider 9");
+    assert.equal(copy.name, "Slider 9.ipynb");
+    assert.throws(() => captureRun(project, v.eventId, replay.runId, "named", "Other"), /Different notebook/);
+    const all = { versionId: copy.eventId, positions: [0, 1, 2, 3] };
+    const rerun = startBatch(project, installed, "reproduce", all);
+    while (kernelBusy(project)) await new Promise(r => setTimeout(r, 50));
+    const checked = notebookRun(project, copy.eventId, rerun.runId);
+    assert.equal(checked.snapshotCheck, "sameOutputs");
+    const runData = JSON.parse(project.bytes(checked.reportDigest!).toString());
+    const copiedCells = inspectNotebook(project.bytes(copy.digest)).cells;
+    assert.equal(compareCapture(project, replay.runId, copiedCells, { ...all, positions: [0] }, runData), "incomplete");
+    assert.equal(
+      compareCapture(project, replay.runId, copiedCells, all, { ...runData, environmentDigest: "different" }),
+      "differentEnvironment",
+    );
+    runData.rows[3].outputs = [];
+    assert.equal(compareCapture(project, replay.runId, copiedCells, all, runData), "changedOutputs");
     const saved = captureRun(project, versionId, first.runId, "snapshot");
     assert.deepEqual(captureRun(project, versionId, first.runId, "snapshot"), saved);
     assert.throws(() => captureRun(project, randomUUID(), first.runId, "snapshot"), /revision/);

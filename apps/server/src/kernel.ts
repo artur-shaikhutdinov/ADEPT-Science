@@ -14,6 +14,7 @@ import {
   inspectNotebook,
   ServiceError,
   type NotebookBatch,
+  snapshotCheck,
   widgetControl,
   type NotebookRun,
   type NotebookEnvironment,
@@ -46,7 +47,7 @@ export function notebookRuns(p: Project, versionId: string): NotebookRun[] {
   return [...results.values()].reverse();
 }
 // Materialize one run only. Preserve imported code and metadata in the original revision.
-export function captureRun(p: Project, versionId: string, runId: string, requestId: string) {
+export function captureRun(p: Project, versionId: string, runId: string, requestId: string, name?: string) {
   p.assertHealthy();
   const run = notebookRuns(p, versionId).find(r => r.runId === runId);
   const versions = history(p);
@@ -56,7 +57,8 @@ export function captureRun(p: Project, versionId: string, runId: string, request
   const previous = p.events.find(e => e.requestId === requestId);
   if (previous) {
     const saved = versions.find(v => v.eventId === previous.eventId);
-    if (saved?.capturedRunId !== runId) throw new ServiceError("REQUEST_ID_REUSED", "Different notebook capture");
+    if (saved?.capturedRunId !== runId || saved.snapshotName !== name)
+      throw new ServiceError("REQUEST_ID_REUSED", "Different notebook capture");
     return saved;
   }
   if (p.objectByteLength(run.reportDigest) > 8388608 || p.objectByteLength(version.digest) !== version.size)
@@ -93,7 +95,10 @@ export function captureRun(p: Project, versionId: string, runId: string, request
   const data = notebookVersionSchema.parse({
     notebookId: randomUUID(),
     capturedRunId: runId,
-    name: version.name.replace(/\.ipynb$/i, "").slice(0, 210) + "-" + runId.slice(0, 8) + ".ipynb",
+    ...(name ? { snapshotName: name } : {}),
+    name: name
+      ? name + ".ipynb"
+      : version.name.replace(/\.ipynb$/i, "").slice(0, 210) + "-" + runId.slice(0, 8) + ".ipynb",
     revision: 1,
     previous: null,
     digest: digest(bytes),
@@ -120,6 +125,7 @@ export function notebookRun(p: Project, versionId: string, runId: string) {
         }
       }
     }
+    if (report.snapshotCheck) run.snapshotCheck = snapshotCheck.parse(report.snapshotCheck);
     if (typeof report.text === "string") run.output = report.text.slice(0, 65536);
   }
   return run;
@@ -191,6 +197,55 @@ export async function environments(hostDir: string): Promise<NotebookEnvironment
       }
     }),
   );
+}
+// A descriptive, exact comparison. A match alone grants no scientific approval.
+export function compareCapture(
+  p: Project,
+  sourceRun: string,
+  cells: ReturnType<typeof inspectNotebook>["cells"],
+  batch: NotebookBatch,
+  result: {
+    rows: { status: string; outputs: unknown[]; controls?: unknown[] }[];
+    executableDigest: string;
+    environmentDigest?: string;
+    adapterDigest?: string;
+  },
+) {
+  const source = p.events.find(e => e.eventId === sourceRun && e.type === "NotebookBatchStarted");
+  if (!source) return "incomplete";
+  const original = notebookRuns(p, String(source.data.versionId)).find(r => r.runId === sourceRun);
+  const positions = cells.filter(c => c.kind === "code").map(c => c.index);
+  if (
+    !original?.reportDigest ||
+    original.outcome !== "completed" ||
+    canonical(positions) !== canonical(batch.positions) ||
+    canonical(original.positions) !== canonical(positions) ||
+    result.rows.length !== positions.length ||
+    result.rows.some(r => r.status !== "ok")
+  )
+    return "incomplete";
+  if (p.objectByteLength(original.reportDigest) > 8388608) throw Error("Notebook report too large");
+  const report = JSON.parse(p.bytes(original.reportDigest).toString("utf8"));
+  if (
+    (original.engine ?? "python") !== (batch.engine ?? "python") ||
+    report.executableDigest !== result.executableDigest ||
+    report.environmentDigest !== result.environmentDigest ||
+    report.adapterDigest !== result.adapterDigest
+  )
+    return "differentEnvironment";
+  const rows = notebookRows.parse(report.rows);
+  if (
+    rows.length !== positions.length ||
+    positions.some(
+      (index, i) =>
+        report.trace?.[i]?.revision !== digest(cells[index].source) ||
+        report.trace[i].executionId !== sourceRun + "/" + i ||
+        rows[i].status !== "ok",
+    )
+  )
+    return "incomplete";
+  const comparable = (row: (typeof result.rows)[number]) => canonical([row.outputs, row.controls ?? []]);
+  return rows.every((row, i) => comparable(row) === comparable(result.rows[i])) ? "sameOutputs" : "changedOutputs";
 }
 export function startBatch(p: Project, hostDir: string, requestId: string, input: NotebookBatch) {
   p.assertHealthy();
@@ -272,7 +327,10 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
         predecessors: i ? [runId + "/" + (i - 1)] : [],
         message: r.message,
       }));
-      reportDigest = p.json({ ...result, trace, text: text.slice(0, 65536) });
+      const comparison = version.capturedRunId
+        ? { snapshotCheck: compareCapture(p, version.capturedRunId, cells, batch, result) }
+        : {};
+      reportDigest = p.json({ ...result, ...comparison, trace, text: text.slice(0, 65536) });
       outcome = result.rows.every(r => r.status === "ok") ? "completed" : "failed";
     } catch {
       if (job.detached) return;

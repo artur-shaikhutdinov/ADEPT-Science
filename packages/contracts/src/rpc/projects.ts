@@ -1,4 +1,4 @@
-import { batchSchema, type NotebookEnvironment, type NotebookRun } from "../notebook.ts";
+import { snapshotName, batchSchema, type NotebookEnvironment, type NotebookRun } from "../notebook.ts";
 import { notebookChunk, notebookLimit, notebookSaveSchema, type NotebookVersion } from "../notebook.ts";
 import { z } from "zod";
 import {
@@ -211,7 +211,13 @@ export const projectsMethods = {
     errors: ["PROJECT_NOT_OPEN", "INVALID_REQUEST"],
   }),
   "notebook.capture": returns<NotebookVersion>()({
-    params: z.strictObject({ projectId, versionId: z.uuid(), runId: z.uuid(), requestId: z.uuid() }),
+    params: z.strictObject({
+      projectId,
+      versionId: z.uuid(),
+      runId: z.uuid(),
+      requestId: z.uuid(),
+      name: snapshotName.optional(),
+    }),
     errors: ["PROJECT_NOT_OPEN", "INVALID_REQUEST", "REQUEST_ID_REUSED"],
   }),
   "notebook.cancel": returns<boolean>()({

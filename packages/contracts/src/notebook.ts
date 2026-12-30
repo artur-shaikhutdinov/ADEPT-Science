@@ -75,8 +75,15 @@ export function inspectNotebook(bytes: Uint8Array) {
 
 export const notebookLimit = 16 * 1024 * 1024;
 export const notebookChunk = 512 * 1024;
+export const snapshotName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .regex(/^[^\\/:\x00-\x1f]+$/);
 export const notebookVersionSchema = z.strictObject({
   capturedRunId: z.uuid().optional(),
+  snapshotName: snapshotName.optional(),
   notebookId: z.uuid(),
   name: z
     .string()
@@ -216,10 +223,12 @@ export const kernelExitSchema = z.strictObject({
     .regex(/^[0-9a-f]{64}$/)
     .optional(),
 });
+export const snapshotCheck = z.enum(["differentEnvironment", "incomplete", "changedOutputs", "sameOutputs"]);
 export type NotebookRun = NotebookBatch & {
   runId: string;
   outcome: "running" | z.infer<typeof kernelExitSchema>["outcome"];
   reportDigest?: string;
   output?: string;
+  snapshotCheck?: z.infer<typeof snapshotCheck>;
   controls?: { position: number; widget: WidgetControl }[];
 };

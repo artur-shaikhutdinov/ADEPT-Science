@@ -128,8 +128,8 @@ export function projectsHandlers(host: ProjectsHost) {
       "notebook.runs": ({ projectId, versionId }) => notebookRuns(host.requireProject(projectId).project, versionId),
       "notebook.result": ({ projectId, versionId, runId }) =>
         notebookRun(host.requireProject(projectId).project, versionId, runId),
-      "notebook.capture": ({ projectId, versionId, runId, requestId }) =>
-        captureRun(host.requireProject(projectId).project, versionId, runId, requestId),
+      "notebook.capture": ({ projectId, versionId, runId, requestId, name }) =>
+        captureRun(host.requireProject(projectId).project, versionId, runId, requestId, name),
       "notebook.cancel": ({ projectId, runId }) => cancelKernel(host.requireProject(projectId).project, runId),
       "notebook.history": ({ projectId }) => books.history(host.requireProject(projectId).project),
       "notebook.upload": ({ projectId, uploadId, offset, base64 }) =>

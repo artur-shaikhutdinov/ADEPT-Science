@@ -844,8 +844,9 @@ async function runCommand(cmd: string, args: string[]) {
           return await client.request("notebook.cancel", { projectId, runId: versionId });
         if (action === "runs" && versionId && !option)
           return await client.request("notebook.runs", { projectId, versionId });
-        if (action === "capture" && versionId && option && !rest.length)
+        if (action === "capture" && versionId && option && rest.length <= 1)
           return await client.request("notebook.capture", {
+            name: rest[0],
             projectId,
             versionId,
             runId: option,

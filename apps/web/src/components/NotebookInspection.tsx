@@ -432,6 +432,7 @@ function NotebookBatch({
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
   const [inventory, inventoryOf] = React.useState<{ trusted: boolean; profiles: NotebookEnvironment[] }>();
   const [generation, refresh] = React.useState(0);
+  const [snapshot, setSnapshot] = React.useState("");
   const [captured, setCaptured] = React.useState<NotebookVersion>();
   const [engine, setEngine] = React.useState<"python" | "lean4">("python");
   const [rows, setRows] = React.useState<NotebookRun[]>([]);
@@ -597,33 +598,46 @@ function NotebookBatch({
           ))}
         </select>
       )}
+      {result?.runId === selected && result?.snapshotCheck && (
+        <p role="status">{t(`notebook.${result.snapshotCheck}`)}</p>
+      )}
       {result?.runId === selected &&
         result?.reportDigest &&
         (captured?.capturedRunId === selected ? (
           <p role="status">{captured?.name}</p>
         ) : (
-          <button
-            disabled={busy}
-            onClick={async () => {
-              wait(true);
-              fail(false);
-              try {
-                const saved = await rpc("notebook.capture", {
-                  versionId,
-                  runId: result.runId,
-                  requestId: crypto.randomUUID(),
-                });
-                onCapture(saved);
-                setCaptured(saved);
-              } catch {
-                fail(true);
-              } finally {
-                wait(false);
-              }
-            }}
-          >
-            {t("notebook.capture")}
-          </button>
+          <>
+            <input
+              placeholder={t("notebook.snapshotName")}
+              aria-label={t("notebook.snapshotName")}
+              maxLength={120}
+              value={snapshot}
+              onChange={e => setSnapshot(e.target.value)}
+            />
+            <button
+              disabled={busy}
+              onClick={async () => {
+                wait(true);
+                fail(false);
+                try {
+                  const saved = await rpc("notebook.capture", {
+                    name: snapshot.trim() || undefined,
+                    versionId,
+                    runId: result.runId,
+                    requestId: crypto.randomUUID(),
+                  });
+                  onCapture(saved);
+                  setCaptured(saved);
+                } catch {
+                  fail(true);
+                } finally {
+                  wait(false);
+                }
+              }}
+            >
+              {t("notebook.capture")}
+            </button>
+          </>
         ))}
       {result?.runId === selected &&
         result?.controls?.map(({ position, widget }, i) => (
