@@ -1,3 +1,4 @@
+import { nativeEnvironment, nativeProfile, runNativeCells } from "../../../packages/execution/src/native-cells.ts";
 import path from "node:path";
 import fs from "node:fs";
 import { runLeanCells } from "../../../packages/execution/src/lean.ts";
@@ -155,7 +156,7 @@ function requireProfile(batch: NotebookBatch, pin: string) {
 }
 export async function environments(hostDir: string): Promise<NotebookEnvironment[]> {
   const tools = path.join(hostDir, "toolchains");
-  return Promise.all(
+  const profiles = await Promise.all(
     (["python", "lean4"] as const).map(async (engine): Promise<NotebookEnvironment> => {
       const version = engine === "python" ? python : leanVersion;
       const info = { engine, version, packages: [] as string[] };
@@ -197,6 +198,8 @@ export async function environments(hostDir: string): Promise<NotebookEnvironment
       }
     }),
   );
+  profiles.push(await nativeEnvironment(hostDir, "r"), await nativeEnvironment(hostDir, "julia"));
+  return profiles;
 }
 // A descriptive, exact comparison. A match alone grants no scientific approval.
 export function compareCapture(
@@ -265,7 +268,9 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
     if (cells[i]?.kind !== "code") throw new ServiceError("INVALID_REQUEST", "Expected a code cell");
     return cells[i].source;
   });
-  let execute: (signal: AbortSignal) => ReturnType<typeof runPythonCells> | ReturnType<typeof runLeanCells>;
+  let execute: (
+    signal: AbortSignal,
+  ) => ReturnType<typeof runPythonCells> | ReturnType<typeof runLeanCells> | ReturnType<typeof runNativeCells>;
   if (batch.engine === "lean4") {
     const version = leanVersion,
       prefix = path.join(hostDir, "toolchains", "lean-" + version);
@@ -280,6 +285,14 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
     requireProfile(batch, digest(canonical([version, executableSha256])));
     const runtime = { prefix, version, executableSha256 };
     execute = signal => runLeanCells(runtime, hostDir, sources, signal);
+  } else if (batch.engine === "r" || batch.engine === "julia") {
+    const engine = batch.engine;
+    if (!batch.profileDigest) throw new ServiceError("CONFIG_CONFLICT", "Pinned native kernel required");
+    execute = async signal => {
+      const { profile, source, profileDigest, program } = await nativeProfile(hostDir, engine);
+      requireProfile(batch, profileDigest);
+      return runNativeCells(hostDir, engine, source, profile, program, sources, signal);
+    };
   } else
     try {
       const runtime = kernelProfile(hostDir);

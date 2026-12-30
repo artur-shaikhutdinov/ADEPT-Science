@@ -125,7 +125,15 @@ export function prepareLeanSandbox(opts: RuntimeOptions, exe: string, version: s
   return prepareRuntime({ ...opts, runtime: "lean" as const }, { exe, version, baseArgs: ["--json", "-j1"] });
 }
 
-function prepareRuntime<T extends ScriptRuntime | "lean">(
+export function prepareNativeKernelSandbox(opts: RuntimeOptions, runtime: "r" | "julia", exe: string, version: string) {
+  if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw Error("Kernel isolation required");
+  const baseArgs =
+    runtime === "julia"
+      ? ["--startup-file=no", "--compiled-modules=no", "--compile=min"]
+      : ["--vanilla", "--no-echo", "-f"];
+  return prepareRuntime({ ...opts, runtime }, { exe, version, baseArgs });
+}
+function prepareRuntime<T extends ScriptRuntime | "lean" | "r" | "julia">(
   opts: RuntimeOptions & { runtime: T },
   rt: ReturnType<typeof resolveRuntime>,
 ): SandboxSpawnSpec & { runtimeInfo: { runtime: T; exe: string; version: string } } {

@@ -122,6 +122,15 @@ export const notebookRows = z
     }),
   )
   .min(1);
+export function validateSequence(rows: z.infer<typeof notebookRows>, sources: string[]) {
+  if (
+    rows.length > sources.length ||
+    rows.some((r, i) => r.status === "error" && i !== rows.length - 1) ||
+    (rows.length < sources.length && rows.at(-1)?.status !== "error") ||
+    new Set(rows.map(r => r.message)).size !== rows.length
+  )
+    throw Error("Invalid notebook reply sequence");
+}
 export async function runPythonCells(
   stagingRoot: string,
   runtime: { dependencies: string; exe: string; python: string; executableDigest: string; environmentDigest?: string },
@@ -192,13 +201,7 @@ export async function runPythonCells(
     const error = sandboxedRunError(result);
     if (error) throw Error(error);
     const rows = notebookRows.parse(JSON.parse(result.stdout.toString("utf8")));
-    if (
-      rows.length > sources.length ||
-      rows.some((r, i) => r.status === "error" && i !== rows.length - 1) ||
-      (rows.length < sources.length && rows.at(-1)?.status !== "error") ||
-      new Set(rows.map(r => r.message)).size !== rows.length
-    )
-      throw Error("Invalid notebook reply sequence");
+    validateSequence(rows, sources);
     return {
       rows,
       environmentDigest,

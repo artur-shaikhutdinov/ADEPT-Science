@@ -434,7 +434,7 @@ function NotebookBatch({
   const [generation, refresh] = React.useState(0);
   const [snapshot, setSnapshot] = React.useState("");
   const [captured, setCaptured] = React.useState<NotebookVersion>();
-  const [engine, setEngine] = React.useState<"python" | "lean4">("python");
+  const [engine, setEngine] = React.useState<NotebookEnvironment["engine"]>("python");
   const [rows, setRows] = React.useState<NotebookRun[]>([]);
   const [selected, setSelected] = React.useState<string>();
   const [result, show] = React.useState<NotebookRun>();
@@ -534,10 +534,17 @@ function NotebookBatch({
         <select
           value={engine}
           disabled={busy || !!running}
-          onChange={e => setEngine(e.target.value === "lean4" ? "lean4" : "python")}
+          onChange={e => setEngine(e.target.value as NotebookEnvironment["engine"])}
         >
           <option value="python">{t("notebook.python")}</option>
           <option value="lean4">Lean 4</option>
+          {inventory?.profiles.map(p =>
+            p.engine === "r" || p.engine === "julia" ? (
+              <option key={p.engine} value={p.engine}>
+                {p.engine === "r" ? "R · IRkernel" : "Julia · IJulia"}
+              </option>
+            ) : null,
+          )}
         </select>
       </label>
       <p>{t(engine === "lean4" ? "notebook.leanClean" : "notebook.clean")}</p>
@@ -559,7 +566,13 @@ function NotebookBatch({
             </details>
           ) : (
             <pre style={{ whiteSpace: "pre-wrap" }}>
-              {engine === "python" ? "adept notebook install-python" : "adept lean install"}
+              {engine === "python"
+                ? "adept notebook install-python"
+                : engine === "r"
+                  ? "adept notebook register-r PREFIX"
+                  : engine === "julia"
+                    ? "adept notebook register-julia ROOT PROJECT DEPOT"
+                    : "adept lean install"}
             </pre>
           )}
         </div>
@@ -592,8 +605,14 @@ function NotebookBatch({
         >
           {rows.map(row => (
             <option key={row.runId} value={row.runId}>
-              {row.engine === "lean4" ? "Lean 4" : "Python"} · {row.runId.slice(0, 8)} ·{" "}
-              {t(("notebook." + row.outcome) as Parameters<typeof translate>[1])}
+              {row.engine === "lean4"
+                ? "Lean 4"
+                : row.engine === "julia"
+                  ? "Julia"
+                  : row.engine === "r"
+                    ? "R"
+                    : "Python"}{" "}
+              · {row.runId.slice(0, 8)} · {t(("notebook." + row.outcome) as Parameters<typeof translate>[1])}
             </option>
           ))}
         </select>

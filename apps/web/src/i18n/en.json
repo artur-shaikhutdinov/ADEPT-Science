@@ -216,7 +216,7 @@
   "notebook.apply": "Apply edits",
   "notebook.failure": "Transfer failed or the revision changed. Keep a local copy before reopening.",
   "notebook.python": "Python · isolated kernel",
-  "notebook.clean": "Each run starts a fresh Python kernel. Only the indicated code cells run, regardless of the imported kernel settings.",
+  "notebook.clean": "Each run starts a fresh isolated kernel. Only the indicated code cells run, regardless of the imported kernel settings.",
   "notebook.single": "Current cell",
   "notebook.prefix": "Through current cell",
   "notebook.all": "All code cells",

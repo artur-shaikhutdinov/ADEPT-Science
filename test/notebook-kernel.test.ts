@@ -24,16 +24,21 @@ test("environment inventory distinguishes missing installations from damaged pro
   const profiles = await environments(root);
   assert.deepEqual(
     profiles.map(p => p.state),
-    ["missing", "missing"],
+    ["missing", "missing", "missing", "missing"],
   );
   for (const p of profiles)
-    fs.mkdirSync(p.engine === "python" ? kernelFolder(root) : path.join(root, "toolchains", "lean-" + p.version), {
-      recursive: true,
-    });
+    fs.mkdirSync(
+      p.engine === "python"
+        ? kernelFolder(root)
+        : path.join(root, "toolchains", p.engine === "lean4" ? "lean-" + p.version : p.engine + "-kernel"),
+      {
+        recursive: true,
+      },
+    );
   const invalid = await environments(root);
   assert.deepEqual(
     invalid.map(p => p.state),
-    ["invalid", "invalid"],
+    ["invalid", "invalid", "invalid", "invalid"],
   );
   assert.ok(!JSON.stringify(invalid).includes(path.basename(root)));
 });
@@ -168,3 +173,57 @@ test(
     assert.ok(project.verify().ok);
   },
 );
+
+for (const engine of ["r", "julia"] as const)
+  test(
+    engine + " runs ordered cells in isolation and stops at a failed cell",
+    { skip: !process.env.ADEPT_TEST_NATIVE_KERNELS, timeout: 360000 },
+    async t => {
+      const host = process.env.ADEPT_TEST_NATIVE_KERNELS!;
+      const profile = (await environments(host)).find(p => p.engine === engine);
+      assert.ok(profile?.state === "installed");
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT ядро "));
+      const project = new Project(path.join(dir, "project"));
+      t.after(() => {
+        project.close();
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+      });
+      const cells = [
+        engine === "r" ? 'a <- 21; cat("ready")' : 'a = 21; println("ready")',
+        "2*a",
+        engine === "r" ? 'stop("halt")' : 'error("halt")',
+        "12345",
+      ].map((source, i) => ({
+        cell_type: "code",
+        id: "c" + i,
+        metadata: {},
+        source,
+        execution_count: null,
+        outputs: [],
+      }));
+      const bytes = Buffer.from(JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {}, cells }));
+      upload(project, "u", 0, bytes.toString("base64"));
+      const { eventId: versionId } = save(project, "u", "s", {
+        notebookId: randomUUID(),
+        name: "native.ipynb",
+        size: bytes.length,
+        digest: digest(bytes),
+        previous: null,
+      });
+      const batch = { engine, positions: [0, 1, 2, 3], versionId, profileDigest: profile.profileDigest };
+      const run = startBatch(project, host, "run", batch);
+      while (kernelBusy(project)) await new Promise(r => setTimeout(r, 100));
+      const done = notebookRun(project, versionId, run.runId);
+      assert.equal(done.outcome, "failed");
+      assert.ok(done.reportDigest);
+      assert.match(done.output!, /ready[\s\S]*42[\s\S]*halt/);
+      assert.doesNotMatch(done.output!, /12345/);
+      const report = JSON.parse(project.bytes(done.reportDigest).toString());
+      assert.equal(report.rows.length, 3);
+      assert.equal(
+        report.sandbox,
+        process.platform === "win32" ? "win-job-appcontainer" : process.platform === "linux" ? "bwrap" : "seatbelt",
+      );
+      assert.equal(report.engine, engine);
+    },
+  );

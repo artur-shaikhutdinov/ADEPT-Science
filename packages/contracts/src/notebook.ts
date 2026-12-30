@@ -197,12 +197,12 @@ export function insertParameter(original: Uint8Array, after: number, control: Wi
   return bytes;
 }
 export type NotebookEnvironment = {
-  engine: "python" | "lean4";
+  engine: "python" | "lean4" | "julia" | "r";
   version: string;
   packages: string[];
 } & ({ state: "installed"; profileDigest: string; executableDigest: string } | { state: "missing" | "invalid" });
 export const batchSchema = z.strictObject({
-  engine: z.enum(["python", "lean4"]).optional(),
+  engine: z.enum(["python", "lean4", "julia", "r"]).optional(),
   profileDigest: z
     .string()
     .regex(/^[0-9a-f]{64}$/)

@@ -1,3 +1,4 @@
+import { registerNative } from "../packages/execution/src/native-cells.ts";
 import { installKernel } from "../packages/execution/src/kernel-install.ts";
 import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
 import { installLean } from "../packages/execution/src/lean-install.ts";
@@ -214,6 +215,10 @@ function readOptions(cmd: string, args: string[]): Record<string, unknown> {
 }
 
 async function runCommand(cmd: string, args: string[]) {
+  if (cmd === "notebook" && args[0] === "register-r" && args.length === 2)
+    return registerNative(resolveHostDir(), "r", args[1]);
+  if (cmd === "notebook" && args[0] === "register-julia" && args.length === 4)
+    return registerNative(resolveHostDir(), "julia", args[1], args[2], args[3]);
   if (cmd === "notebook" && args.length === 1 && args[0] === "install-python") return installKernel(resolveHostDir());
   if (cmd === "lean" && args.length === 1 && args[0] === "install") return installLean(resolveHostDir());
   if (cmd === "publication" && args[0] === "verify" && args[1]) return verifyPublication(args[1]);
@@ -857,7 +862,7 @@ async function runCommand(cmd: string, args: string[]) {
         if (
           action === "run" &&
           versionId &&
-          (option === "python" || option === "lean4") &&
+          (option === "python" || option === "lean4" || option === "r" || option === "julia") &&
           rest.length &&
           rest.every(v => /^[1-9][0-9]*$/.test(v))
         ) {
@@ -921,7 +926,7 @@ async function runCommand(cmd: string, args: string[]) {
         }
         throw new ServiceError(
           "INVALID_REQUEST",
-          "Expected notebook command. For execution use run PROJECT VERSION python|lean4 CELL_NUMBER ...",
+          "Expected notebook command. For execution use run PROJECT VERSION python|lean4|r|julia CELL_NUMBER ...",
         );
       }
       case "export": {

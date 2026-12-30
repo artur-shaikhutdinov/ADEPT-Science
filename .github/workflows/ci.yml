@@ -202,6 +202,46 @@ jobs:
           if ($LASTEXITCODE) { throw "Python kernel installation failed" }
           "ADEPT_TEST_IPYKERNEL=$env:ADEPT_HOST_DIR" | Add-Content $env:GITHUB_ENV
 
+      - name: Install isolated R reference environment
+        if: steps.changes.outputs.docs_only != 'true'
+        id: r_kernel
+        uses: mamba-org/setup-micromamba@add3a49764cedee8ee24e82dfde87f5bc2914462
+        with:
+          environment-name: adept-r
+          init-shell: none
+          create-args: >-
+            -c conda-forge
+            r-base=4.6.2
+            r-irkernel=1.3.2
+            r-jsonlite
+
+      - name: Install Julia reference toolchain
+        if: steps.changes.outputs.docs_only != 'true'
+        uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9
+        with:
+          version: "1.13.3"
+
+      - name: Register isolated Julia and R kernels after sandboxed control calculations
+        if: steps.changes.outputs.docs_only != 'true'
+        shell: pwsh
+        env:
+          ADEPT_R_PREFIX: ${{ steps.r_kernel.outputs.environment-path }}
+        run: |
+          $env:ADEPT_HOST_DIR = Join-Path $env:RUNNER_TEMP 'native-host'
+          $env:JULIA_DEPOT_PATH = Join-Path $env:RUNNER_TEMP 'julia-depot'
+          $env:JULIA_PROJECT = Join-Path $env:RUNNER_TEMP 'julia-project'
+          $env:JULIA_PKG_PRECOMPILE_AUTO = '0'
+          $env:IJULIA_NODEFAULTKERNEL = '1'
+          $env:JUPYTER = ''
+          julia --startup-file=no -e 'using Pkg; Pkg.add(PackageSpec(name="IJulia", version="1.34.5"))'
+          if ($LASTEXITCODE) { throw "IJulia installation failed" }
+          $root = julia --startup-file=no -e 'print(dirname(Sys.BINDIR))'
+          node src/cli.ts notebook register-julia $root $env:JULIA_PROJECT $env:JULIA_DEPOT_PATH
+          if ($LASTEXITCODE) { throw "Julia registration failed" }
+          node src/cli.ts notebook register-r $env:ADEPT_R_PREFIX
+          if ($LASTEXITCODE) { throw "R registration failed" }
+          "ADEPT_TEST_NATIVE_KERNELS=$env:ADEPT_HOST_DIR" | Add-Content $env:GITHUB_ENV
+
       - name: Unit & integration test suite
         if: steps.changes.outputs.docs_only != 'true'
         run: pnpm test
