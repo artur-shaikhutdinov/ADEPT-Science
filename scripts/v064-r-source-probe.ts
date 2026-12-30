@@ -24,6 +24,7 @@ library(adeptprobe,lib.loc=lib)
   "stopifnot(abs(period(9)-2*pi/3)<1e-12); period(9)",
 ];
 const result = await runNativeCells(host, "r", source, profile, program, cells);
-for (const row of result.rows) assert.equal(row.status, "ok", JSON.stringify(row.outputs).slice(0, 1500));
+for (const row of result.rows)
+  assert.equal(row.status, "ok", JSON.stringify(row.outputs).replaceAll(host, "<host>").slice(-2400));
 assert.equal(result.rows.length, 2);
 console.log(result.sandbox, profile.version, result.rows[1].outputs);

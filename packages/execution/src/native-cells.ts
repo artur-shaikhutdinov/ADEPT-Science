@@ -22,8 +22,14 @@ const executable = (engine: Engine) =>
       ? "lib/R/bin/x64/Rterm.exe"
       : "lib/R/bin/exec/R";
 const home = (host: string, engine: Engine) => path.join(host, "toolchains", engine + "-kernel");
-const bridge = (engine: Engine) =>
-  fs.readFile(appFile(engine === "julia" ? "science/ijulia.jl" : "science/irkernel.R"));
+async function bridge(engine: Engine) {
+  const entry = await fs.readFile(appFile(engine === "julia" ? "science/ijulia.jl" : "science/irkernel.R"));
+  const site = windows && engine === "r" ? await fs.readFile(appFile("science/r-appcontainer.R")) : undefined;
+  return { entry, site };
+}
+type NativeBridge = Awaited<ReturnType<typeof bridge>>;
+const bridgeDigest = ({ entry, site }: NativeBridge) =>
+  site ? digest(JSON.stringify([digest(entry), digest(site)])) : digest(entry);
 const versionId = z.union([z.uuid(), z.literal("initial")]);
 async function activeId(root: string) {
   try {
@@ -44,7 +50,7 @@ export async function nativeProfile(host: string, engine: Engine, selected?: str
   if ((await fileDigest(path.join(source, executable(engine)))) !== profile.executableDigest)
     throw Error("Changed kernel binary");
   const program = await bridge(engine);
-  return { source, profile, program, profileDigest: digest(JSON.stringify([engine, profile, digest(program)])) };
+  return { source, profile, program, profileDigest: digest(JSON.stringify([engine, profile, bridgeDigest(program)])) };
 }
 // Only expose constrained package names and versions, never full lockfiles or local paths.
 export async function packageInventory(source: string, engine: Engine) {
@@ -134,7 +140,7 @@ export async function runNativeCells(
   engine: Engine,
   source: string,
   profile: Profile,
-  program: Buffer,
+  program: NativeBridge,
   sources: string[],
   signal?: AbortSignal,
   diagnoseControl = false,
@@ -158,7 +164,8 @@ export async function runNativeCells(
     if (environmentDigest !== profile.environmentDigest) throw new KernelFault("kernelProfile", "Environment changed");
     const jl = engine === "julia",
       entrypointLogical = jl ? "ijulia.jl" : "irkernel.R";
-    await fs.writeFile(path.join(attemptIn, entrypointLogical), program, { flag: "wx" });
+    await fs.writeFile(path.join(attemptIn, entrypointLogical), program.entry, { flag: "wx" });
+    if (program.site) await fs.writeFile(path.join(attemptIn, "adept.Rprofile"), program.site, { flag: "wx" });
     await fs.writeFile(path.join(attemptIn, "cells.json"), JSON.stringify(sources), { flag: "wx" });
     const input = process.platform === "linux" ? "/work/in" : attemptIn;
     const tmp = process.platform === "linux" ? "/work/tmp" : attemptTmp;
@@ -184,7 +191,9 @@ export async function runNativeCells(
         TZ: "UTC",
         R_USER: tmp,
         R_LIBS_USER: "NULL",
-        ...(windows ? { R_DEFAULT_PACKAGES: "NULL", R_ENABLE_JIT: "0" } : {}),
+        ...(windows
+          ? { R_DEFAULT_PACKAGES: "NULL", R_ENABLE_JIT: "0", R_PROFILE: path.join(input, "adept.Rprofile") }
+          : {}),
       });
       if (!windows)
         Object.assign(env, {
@@ -226,7 +235,7 @@ export async function runNativeCells(
       rows,
       environmentDigest,
       executableDigest: profile.executableDigest,
-      adapterDigest: digest(program),
+      adapterDigest: bridgeDigest(program),
       sandbox: result.sandbox.driver,
       engine,
       version: profile.version,
