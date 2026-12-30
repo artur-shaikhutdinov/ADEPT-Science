@@ -215,7 +215,17 @@ export const batchSchema = z.strictObject({
     .refine(a => a.every((n, i) => !i || n > a[i - 1])),
 });
 export type NotebookBatch = z.infer<typeof batchSchema>;
+const kernelFault = z.enum([
+  "kernelTimeout",
+  "kernelLimit",
+  "kernelExit",
+  "kernelSandbox",
+  "kernelProfile",
+  "kernelReply",
+  "kernelFailure",
+]);
 export const kernelExitSchema = z.strictObject({
+  fault: kernelFault.optional(),
   runId: z.uuid(),
   outcome: z.enum(["completed", "failed", "cancelled", "interrupted"]),
   reportDigest: z
@@ -225,6 +235,7 @@ export const kernelExitSchema = z.strictObject({
 });
 export const snapshotCheck = z.enum(["differentEnvironment", "incomplete", "changedOutputs", "sameOutputs"]);
 export type NotebookRun = NotebookBatch & {
+  fault?: z.infer<typeof kernelFault>;
   runId: string;
   outcome: "running" | z.infer<typeof kernelExitSchema>["outcome"];
   reportDigest?: string;

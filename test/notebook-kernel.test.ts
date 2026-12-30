@@ -1,3 +1,5 @@
+import { checkedRows } from "../packages/execution/src/python-cells.ts";
+import { nativeVersions, nativeProfile, restoreNative } from "../packages/execution/src/native-cells.ts";
 import { kernelFolder } from "../packages/execution/src/kernel-install.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -227,3 +229,42 @@ for (const engine of ["r", "julia"] as const)
       assert.equal(report.engine, engine);
     },
   );
+
+test("a corrupt native profile cannot replace another active revision or redirect a running job", async t => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), "kernel-versions-"));
+  t.after(() => fs.rmSync(host, { recursive: true, force: true }));
+  const root = path.join(host, "toolchains", "julia-kernel");
+  const a = randomUUID(),
+    b = randomUUID();
+  for (const id of [a, b]) {
+    const dir = path.join(root, "versions", id);
+    await fs.promises.mkdir(path.join(dir, "files", "bin"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "files", "bin", process.platform === "win32" ? "julia.exe" : "julia"), id);
+    fs.writeFileSync(
+      path.join(dir, "profile.json"),
+      JSON.stringify({ version: "test", environmentDigest: digest(id), executableDigest: digest(id) }),
+    );
+  }
+  const pointer = path.join(root, "active");
+  fs.writeFileSync(pointer, a);
+  const pinned = await nativeProfile(host, "julia");
+  fs.writeFileSync(pointer, b);
+  assert.notEqual((await nativeProfile(host, "julia")).source, pinned.source);
+  assert.equal((await nativeVersions(host, "julia")).find(v => v.active)?.id, b);
+  await assert.rejects(restoreNative(host, "julia", "../escape"));
+  await assert.rejects(restoreNative(host, "julia", a), /Environment changed/);
+  assert.equal(fs.readFileSync(pointer, "utf8"), b);
+});
+
+test("kernel failures take precedence over output and malformed replies do not leak into the journal", () => {
+  const result = { timedOut: false, outputLimitExceeded: false, exitCode: 0 };
+  for (const [change, code] of [
+    [{ timedOut: true }, "kernelTimeout"],
+    [{ outputLimitExceeded: true }, "kernelLimit"],
+    [{ exitCode: 1 }, "kernelExit"],
+    [{}, "kernelReply"],
+  ] as const)
+    assert.throws(() => checkedRows({ ...result, ...change }, "bad response", ["x"]), { code });
+  const row = { message: "same", status: "ok", outputs: [] };
+  assert.throws(() => checkedRows(result, JSON.stringify([row, row]), ["x", "y"]), { code: "kernelReply" });
+});

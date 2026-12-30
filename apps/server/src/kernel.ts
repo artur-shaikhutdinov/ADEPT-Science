@@ -8,7 +8,7 @@ import { kernelFolder, kernelProfile, python } from "../../../packages/execution
 
 import { randomUUID } from "node:crypto";
 import { notebookVersionSchema, notebookLimit } from "../../../packages/contracts/src/index.ts";
-import { runPythonCells, notebookRows } from "../../../packages/execution/src/python-cells.ts";
+import { runPythonCells, notebookRows, KernelFault } from "../../../packages/execution/src/python-cells.ts";
 import {
   canonical,
   digest,
@@ -306,7 +306,8 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
   const job: Active = { runId, controller: new AbortController(), finished: Promise.resolve(), detached: false };
   runs.set(p, job);
   job.finished = (async () => {
-    let outcome: "failed" | "completed" | "cancelled" = "failed";
+    let fault: NotebookRun["fault"];
+    let outcome: NotebookRun["outcome"] = "failed";
     let reportDigest: string | undefined;
     try {
       const result = await execute(job.controller.signal);
@@ -345,15 +346,26 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
         : {};
       reportDigest = p.json({ ...result, ...comparison, trace, text: text.slice(0, 65536) });
       outcome = result.rows.every(r => r.status === "ok") ? "completed" : "failed";
-    } catch {
+    } catch (e) {
       if (job.detached) return;
       if (job.controller.signal.aborted) outcome = "cancelled";
+      else {
+        fault =
+          e instanceof KernelFault
+            ? e.code
+            : e instanceof ServiceError && e.failure.code === "SANDBOX_DENIED"
+              ? "kernelSandbox"
+              : e instanceof ServiceError && e.failure.code === "CONFIG_CONFLICT"
+                ? "kernelProfile"
+                : "kernelFailure";
+        if (fault === "kernelExit" || fault === "kernelTimeout") outcome = "interrupted";
+      }
     }
     if (!job.detached)
       p.commit({
         type: "NotebookBatchEnded",
         requestId: "notebook-finish/" + runId,
-        data: { runId, outcome, ...(reportDigest ? { reportDigest } : {}) },
+        data: { runId, outcome, ...(fault ? { fault } : {}), ...(reportDigest ? { reportDigest } : {}) },
       });
   })()
     .catch(() => {

@@ -1,4 +1,4 @@
-import { registerNative } from "../packages/execution/src/native-cells.ts";
+import { registerNative, nativeVersions, restoreNative } from "../packages/execution/src/native-cells.ts";
 import { installKernel } from "../packages/execution/src/kernel-install.ts";
 import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
 import { installLean } from "../packages/execution/src/lean-install.ts";
@@ -215,6 +215,10 @@ function readOptions(cmd: string, args: string[]): Record<string, unknown> {
 }
 
 async function runCommand(cmd: string, args: string[]) {
+  if (cmd === "environment" && (args[1] === "r" || args[1] === "julia")) {
+    if (args[0] === "versions" && args.length === 2) return nativeVersions(resolveHostDir(), args[1]);
+    if (args[0] === "activate" && args.length === 3) return restoreNative(resolveHostDir(), args[1], args[2]);
+  }
   if (cmd === "notebook" && args[0] === "register-r" && args.length === 2)
     return registerNative(resolveHostDir(), "r", args[1]);
   if (cmd === "notebook" && args[0] === "register-julia" && args.length === 4)

@@ -122,7 +122,33 @@ export const notebookRows = z
     }),
   )
   .min(1);
-export function validateSequence(rows: z.infer<typeof notebookRows>, sources: string[]) {
+export class KernelFault extends Error {
+  readonly code: "kernelTimeout" | "kernelLimit" | "kernelExit" | "kernelProfile" | "kernelReply";
+  constructor(code: KernelFault["code"], message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+export function checkedRows(result: Parameters<typeof sandboxedRunError>[0], json: string, sources: string[]) {
+  const error = sandboxedRunError(result);
+  if (error)
+    throw new KernelFault(
+      result.timedOut
+        ? "kernelTimeout"
+        : result.resourceFailed || result.outputLimitExceeded
+          ? "kernelLimit"
+          : "kernelExit",
+      error,
+    );
+  try {
+    const rows = notebookRows.parse(JSON.parse(json));
+    validateSequence(rows, sources);
+    return rows;
+  } catch {
+    throw new KernelFault("kernelReply", "Invalid kernel reply");
+  }
+}
+function validateSequence(rows: z.infer<typeof notebookRows>, sources: string[]) {
   if (
     rows.length > sources.length ||
     rows.some((r, i) => r.status === "error" && i !== rows.length - 1) ||
@@ -196,12 +222,9 @@ export async function runPythonCells(
       (runtime.environmentDigest && runtime.environmentDigest !== environmentDigest) ||
       digest(await fs.readFile(runtime.exe)) !== runtime.executableDigest
     )
-      throw Error("Kernel environment changed");
+      throw new KernelFault("kernelProfile", "Kernel environment changed");
     const result = await executeSandboxedOnce(spec, grant, signal);
-    const error = sandboxedRunError(result);
-    if (error) throw Error(error);
-    const rows = notebookRows.parse(JSON.parse(result.stdout.toString("utf8")));
-    validateSequence(rows, sources);
+    const rows = checkedRows(result, result.stdout.toString("utf8"), sources);
     return {
       rows,
       environmentDigest,

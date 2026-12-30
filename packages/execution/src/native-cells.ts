@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { appFile, digest, normalizeSandboxGrant, type NotebookEnvironment } from "../../contracts/src/index.ts";
-import { notebookRows, validateSequence } from "./python-cells.ts";
+import { checkedRows, KernelFault } from "./python-cells.ts";
 import { prepareNativeKernelSandbox } from "./sandbox.ts";
-import { executeSandboxedOnce, sandboxedRunError } from "./sandbox-runner.ts";
+import { executeSandboxedOnce } from "./sandbox-runner.ts";
 import { fileDigest } from "./archives.ts";
 
 type Engine = "julia" | "r";
@@ -24,8 +24,21 @@ const executable = (engine: Engine) =>
 const home = (host: string, engine: Engine) => path.join(host, "toolchains", engine + "-kernel");
 const bridge = (engine: Engine) =>
   fs.readFile(appFile(engine === "julia" ? "science/ijulia.jl" : "science/irkernel.R"));
-export async function nativeProfile(host: string, engine: Engine) {
-  const directory = home(host, engine);
+const versionId = z.union([z.uuid(), z.literal("initial")]);
+async function activeId(root: string) {
+  try {
+    return versionId.parse((await fs.readFile(path.join(root, "active"), "utf8")).trim());
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    return "initial";
+  }
+}
+function location(root: string, id: string) {
+  return id === "initial" ? root : path.join(root, "versions", versionId.parse(id));
+}
+export async function nativeProfile(host: string, engine: Engine, selected?: string) {
+  const root = home(host, engine);
+  const directory = location(root, selected ?? (await activeId(root)));
   const profile = schema.parse(JSON.parse(await fs.readFile(path.join(directory, "profile.json"), "utf8")));
   const source = path.join(directory, "files");
   if ((await fileDigest(path.join(source, executable(engine)))) !== profile.executableDigest)
@@ -108,7 +121,7 @@ export async function runNativeCells(
     const [attemptIn, attemptOut, attemptTmp] = ["in", "out", "tmp"].map(n => path.join(dir, n));
     for (const d of [attemptIn, attemptOut, attemptTmp]) await fs.mkdir(d);
     const environmentDigest = await stage(source, attemptIn, signal);
-    if (environmentDigest !== profile.environmentDigest) throw Error("Environment changed");
+    if (environmentDigest !== profile.environmentDigest) throw new KernelFault("kernelProfile", "Environment changed");
     const jl = engine === "julia",
       entrypointLogical = jl ? "ijulia.jl" : "irkernel.R";
     await fs.writeFile(path.join(attemptIn, entrypointLogical), program, { flag: "wx" });
@@ -153,12 +166,8 @@ export async function runNativeCells(
     );
     signal?.throwIfAborted();
     const result = await executeSandboxedOnce(spec, grant, signal);
-    const error = sandboxedRunError(result);
-    if (error) throw Error(error);
     const line = result.stdout.toString().trimEnd().split("\n").at(-1);
-    if (!line?.startsWith("ADEPT_ROWS=")) throw Error("Missing kernel reply");
-    const rows = notebookRows.parse(JSON.parse(line.slice(11)));
-    validateSequence(rows, sources);
+    const rows = checkedRows(result, line?.startsWith("ADEPT_ROWS=") ? line.slice(11) : "", sources);
     return {
       rows,
       environmentDigest,
@@ -171,6 +180,53 @@ export async function runNativeCells(
   } finally {
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
   }
+}
+
+async function control(host: string, engine: Engine, source: string, profile: Profile) {
+  const { rows } = await runNativeCells(
+    host,
+    engine,
+    source,
+    profile,
+    await bridge(engine),
+    engine === "julia" ? ["string(VERSION)", "x=21", "2x"] : ["as.character(getRversion())", "x <- 21", "2*x"],
+  );
+  const plain = (i: number) =>
+    rows[i]?.outputs.flatMap(o => ("data" in o ? [String(o.data["text/plain"])] : [])).join("");
+  const version = plain(0)?.match(/\d+\.\d+\.\d+/)?.[0];
+  if (!version || !plain(2)?.endsWith("42") || rows.some(r => r.status !== "ok"))
+    throw Error("Kernel validation failed");
+  return version;
+}
+async function activate(root: string, id: string) {
+  const file = path.join(root, "active-" + randomUUID());
+  try {
+    await fs.writeFile(file, versionId.parse(id), { flag: "wx", flush: true });
+    await fs.rename(file, path.join(root, "active"));
+  } finally {
+    await fs.rm(file, { force: true });
+  }
+}
+export async function nativeVersions(host: string, engine: Engine) {
+  const root = home(host, engine);
+  const current = await activeId(root);
+  const ids = await fs.readdir(path.join(root, "versions")).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "ENOENT") throw e;
+    return [] as string[];
+  });
+  if ((await fs.readdir(root)).includes("profile.json")) ids.unshift("initial");
+  return Promise.all(
+    ids.map(async id => {
+      const { profile, profileDigest } = await nativeProfile(host, engine, id);
+      return { id, active: id === current, version: profile.version, profileDigest };
+    }),
+  );
+}
+export async function restoreNative(host: string, engine: Engine, id: string) {
+  const { source, profile } = await nativeProfile(host, engine, versionId.parse(id));
+  if ((await control(host, engine, source, profile)) !== profile.version) throw Error("Kernel version changed");
+  await activate(home(host, engine), id);
+  return nativeEnvironment(host, engine);
 }
 
 // Local CLI only. Validate in the same sandbox as a real run before atomically publishing the profile.
@@ -199,22 +255,13 @@ export async function registerNative(host: string, engine: Engine, root: string,
       executableDigest: await fileDigest(path.join(source, executable(engine))),
       environmentDigest: await stage(source),
     };
-    const { rows } = await runNativeCells(
-      host,
-      engine,
-      source,
-      profile,
-      await bridge(engine),
-      engine === "julia" ? ["string(VERSION)", "x=21", "2x"] : ["as.character(getRversion())", "x <- 21", "2*x"],
-    );
-    const plain = (i: number) =>
-      rows[i]?.outputs.flatMap(o => ("data" in o ? [String(o.data["text/plain"])] : [])).join("");
-    const version = plain(0)?.match(/\d+\.\d+\.\d+/)?.[0];
-    if (!version || !plain(2)?.endsWith("42") || rows.some(r => r.status !== "ok"))
-      throw Error("Kernel validation failed");
+    const version = await control(host, engine, source, profile);
     profile.version = version;
     await fs.writeFile(path.join(tmp, "profile.json"), JSON.stringify(profile));
-    await fs.rename(tmp, target);
+    const id = randomUUID();
+    await fs.mkdir(path.join(target, "versions"), { recursive: true });
+    await fs.rename(tmp, location(target, id));
+    await activate(target, id);
     return nativeEnvironment(host, engine);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
