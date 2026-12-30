@@ -363,7 +363,9 @@ export function NotebookInspection({
                       )
                       .join("\n")}
                   </pre>
-                  {cell.plots.map(({ position: output, plot }) => {
+                  {cell.plots.map(item => {
+                    const { position: output, plot } = item;
+                    const style = "style" in item && typeof item.style === "string" ? item.style : undefined;
                     const source = {
                       notebook: view.name,
                       versionId: dirty ? undefined : view.saved?.eventId,
@@ -391,7 +393,10 @@ export function NotebookInspection({
                         }}
                       >
                         <summary>{plot.title}</summary>
-                        {visiblePlot === identity && <Plot data={plot} t={t} source={source} identity={identity} />}
+                        {style && <p>{t("notebook.plotly")}</p>}
+                        {visiblePlot === identity && (
+                          <Plot initialStyle={style} data={plot} t={t} source={source} identity={identity} />
+                        )}
                       </details>
                     );
                   })}

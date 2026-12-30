@@ -91,3 +91,36 @@ test("widget cell preview restricts generated code and clears stale results only
   assert.equal(inspectNotebook(bytes).cells[0].outputs.length, 4);
   assert.throws(() => insertParameter(bytes, 1, spec, "new"));
 });
+
+test("Plotly scatter uses numeric coordinates only and rejects ambiguous axes or active content", () => {
+  const scatter = {
+    type: "scatter",
+    mode: "markers",
+    x: [1, 2],
+    y: [4, 5],
+    error_y: { type: "data", array: [0.2, 0.3] },
+  };
+  const plot = (tr: object) => ({
+    output_type: "display_data",
+    data: { "application/vnd.plotly.v1+json": { data: [tr], layout: { template: {}, title: { text: "Sample" } } } },
+  });
+  const bytes = encode([
+    {
+      ...code,
+      outputs: [
+        plot(scatter),
+        plot({ ...scatter, yaxis: "y2" }),
+        plot({ ...scatter, x: ["foo", "bar"] }),
+        plot({ ...scatter, type: "surface" }),
+        plot({ ...scatter, transforms: [] }),
+      ],
+    },
+  ]);
+  const view = inspectNotebook(bytes);
+  assert.equal(view.cells[0].plots.length, 1);
+  const item = view.cells[0].plots[0];
+  assert.equal("style" in item && item.style, "dots");
+  assert.equal(item.plot.title, "Sample");
+  assert.deepEqual(item.plot.series[0].yErr, [0.2, 0.3]);
+  assert.deepEqual(Buffer.from(view.exportOriginal()), bytes);
+});

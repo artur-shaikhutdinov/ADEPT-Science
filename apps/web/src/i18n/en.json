@@ -198,6 +198,7 @@
   "notebook.profile": "Environment and dependencies",
   "notebook.parameterHint": "Preview only. Inserting clears outputs in the draft. Save and run all cells to invoke callbacks in a fresh kernel.",
   "notebook.addParameter": "Insert parameter after cell",
+  "notebook.plotly": "Plotly · numeric preview in ADEPT. Units are unspecified. Original styling is retained in the file.",
   "notebook.static": "Local preview without kernel execution. Saved results have unknown provenance.",
   "notebook.new": "New notebook",
   "notebook.history": "Revision history",

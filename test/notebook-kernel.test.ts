@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { insertParameter, digest, provenance } from "../packages/contracts/src/index.ts";
+import { inspectNotebook, insertParameter, digest, provenance } from "../packages/contracts/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { upload, save } from "../apps/server/src/notebooks.ts";
 import {
@@ -48,7 +48,7 @@ test(
     });
     const cells = [
       "import ipywidgets as widgets\nslider=widgets.IntSlider(value=6,min=1,max=9)\nvalues=[6]\nslider.observe(lambda ch:values.append(ch['new']),names='value')\na=6\nfrom IPython.display import display\nh=display('before',display_id=True)",
-      "h.update('after')\nprint(a)",
+      "import plotly.graph_objects as go\nfig=go.Figure(go.Scatter(x=[1,2],y=[3,4],mode='lines'))\ndisplay({'application/vnd.plotly.v1+json':fig.to_plotly_json()},raw=True)\nh.update('after')\nprint(a)",
       "values[-1]*7+a-a",
       "1/0",
       "import time;time.sleep(45)",
@@ -111,6 +111,7 @@ test(
     assert.throws(() => captureRun(project, randomUUID(), first.runId, "snapshot"), /revision/);
     assert.notEqual(saved.digest, digest(bytes));
     const output = JSON.parse(project.bytes(saved.digest).toString());
+    assert.deepEqual(inspectNotebook(project.bytes(saved.digest)).cells[1].plots[0].plot.series[0].y, [3, 4]);
     assert.deepEqual(
       output.cells.map((c: { execution_count: number | null }) => c.execution_count),
       [1, 2, 3, null, null],

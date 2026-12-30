@@ -1,3 +1,4 @@
+import { notebookPlotly } from "./notebook-plotly.ts";
 import { scientificPlotSchema } from "./results.ts";
 import { z } from "zod";
 
@@ -53,7 +54,9 @@ export function inspectNotebook(bytes: Uint8Array) {
         if (output.output_type !== "display_data" && output.output_type !== "execute_result") return [];
         const bundle = metadata.safeParse(output.data).data;
         const plot = scientificPlotSchema.safeParse(bundle?.["application/vnd.adept.plot+json"]).data;
-        return plot ? [{ plot, position }] : [];
+        if (plot) return [{ plot, position }];
+        const scatter = notebookPlotly(bundle?.["application/vnd.plotly.v1+json"]);
+        return scatter ? [{ position, ...scatter }] : [];
       }),
       outputs: (entry.outputs ?? []).map(output => {
         if (output.output_type === "error" && typeof output.ename === "string" && typeof output.evalue === "string")
