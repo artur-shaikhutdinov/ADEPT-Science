@@ -180,7 +180,8 @@ export async function runNativeCells(
         TZDIR: path.join(input, "share/zoneinfo"),
         TZ: "UTC",
         R_USER: tmp,
-        R_LIBS_USER: tmp,
+        R_LIBS_USER: "NULL",
+        ...(windows ? { R_DEFAULT_PACKAGES: "NULL", R_ENABLE_JIT: "0" } : {}),
       });
       if (!windows)
         Object.assign(env, {
@@ -198,7 +199,18 @@ export async function runNativeCells(
       path.join(input, executable(engine)),
       profile.version,
     );
-    if (!jl && process.platform === "darwin" && tmp.includes(" ")) spec.env.TMPDIR = "../tmp";
+    if (!jl && process.platform === "darwin") {
+      if (tmp.includes(" ")) spec.env.TMPDIR = "../tmp";
+      // sandbox-exec strips inherited DYLD variables. Set the search path after entering
+      // the sandbox so relocated conda libraries resolve against the verified snapshot.
+      if (
+        spec.command !== "/usr/bin/sandbox-exec" ||
+        spec.args[2] !== path.join(input, executable(engine)) ||
+        input.includes(":")
+      )
+        throw new KernelFault("kernelProfile", "Invalid staged R command or library path");
+      spec.args.splice(2, 0, "/usr/bin/env", "DYLD_LIBRARY_PATH=" + env.LD_LIBRARY_PATH);
+    }
     signal?.throwIfAborted();
     const result = await executeSandboxedOnce(spec, grant, signal);
     if (diagnoseControl && result.exitCode !== 0 && process.env.GITHUB_ACTIONS === "true") {
