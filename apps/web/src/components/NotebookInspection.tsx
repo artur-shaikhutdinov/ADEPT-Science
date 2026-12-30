@@ -574,6 +574,11 @@ function NotebookBatch({
             <details>
               <summary>{t("notebook.profile")}</summary>
               <p>SHA-256 · {profile.profileDigest}</p>
+              {profile.planDigest && (
+                <p>
+                  {t("notebook.installPlan")} · {profile.planDigest}
+                </p>
+              )}
               {profile.packages.join(", ")}
             </details>
           ) : (
@@ -581,7 +586,7 @@ function NotebookBatch({
               {engine === "python"
                 ? "adept notebook install-python"
                 : engine === "r"
-                  ? "adept notebook register-r PREFIX"
+                  ? "adept environment plan r\nadept environment install r PLAN_SHA256\nadept environment diff r ID\nadept environment activate r ID"
                   : engine === "julia"
                     ? "adept notebook register-julia ROOT PROJECT DEPOT"
                     : "adept lean install"}

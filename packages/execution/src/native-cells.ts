@@ -10,7 +10,12 @@ import { fileDigest } from "./archives.ts";
 
 type Engine = "julia" | "r";
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
-const schema = z.strictObject({ version: z.string().max(128), environmentDigest: hash, executableDigest: hash });
+const schema = z.strictObject({
+  version: z.string().max(128),
+  environmentDigest: hash,
+  executableDigest: hash,
+  planDigest: hash.optional(),
+});
 type Profile = z.infer<typeof schema>;
 const windows = process.platform === "win32";
 const executable = (engine: Engine) =>
@@ -97,6 +102,7 @@ export async function nativeEnvironment(host: string, engine: Engine): Promise<N
       ...info,
       version: profile.version,
       packages: await packageInventory(source, engine),
+      ...(profile.planDigest ? { planDigest: profile.planDigest } : {}),
       profileDigest,
       executableDigest: profile.executableDigest,
       state: "installed",
@@ -287,7 +293,13 @@ export async function nativeVersions(host: string, engine: Engine) {
       .map(async id => {
         try {
           const { profile, profileDigest } = await nativeProfile(host, engine, id);
-          return { id, active: id === current, version: profile.version, profileDigest };
+          return {
+            id,
+            active: id === current,
+            version: profile.version,
+            profileDigest,
+            planDigest: profile.planDigest,
+          };
         } catch {
           return { id, active: id === current, state: "invalid" };
         }
@@ -338,6 +350,7 @@ export async function registerNative(
   project?: string,
   depot?: string,
   stageOnly = false,
+  planDigest?: string,
 ) {
   const target = home(host, engine);
   await fs.mkdir(path.dirname(target), { recursive: true });
@@ -360,6 +373,7 @@ export async function registerNative(
         await copy(root, n);
     const profile = {
       version: "probe",
+      ...(planDigest ? { planDigest: hash.parse(planDigest) } : {}),
       executableDigest: await fileDigest(path.join(source, executable(engine))),
       environmentDigest: await stage(source),
     };

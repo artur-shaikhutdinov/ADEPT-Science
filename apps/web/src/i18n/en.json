@@ -207,6 +207,7 @@
   "notebook.installed": "Installed · checked again at launch",
   "notebook.missing": "Not installed",
   "notebook.damaged": "Invalid installation",
+  "notebook.installPlan": "Installation plan SHA-256",
   "notebook.profile": "Environment and dependencies",
   "notebook.parameterHint": "Preview only. Inserting clears outputs in the draft. Save and run all cells to invoke callbacks in a fresh kernel.",
   "notebook.addParameter": "Insert parameter after cell",

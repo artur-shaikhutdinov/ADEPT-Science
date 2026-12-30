@@ -200,7 +200,10 @@ export type NotebookEnvironment = {
   engine: "python" | "lean4" | "julia" | "r";
   version: string;
   packages: string[];
-} & ({ state: "installed"; profileDigest: string; executableDigest: string } | { state: "missing" | "invalid" });
+} & (
+  | { state: "installed"; profileDigest: string; executableDigest: string; planDigest?: string }
+  | { state: "missing" | "invalid" }
+);
 export const batchSchema = z.strictObject({
   engine: z.enum(["python", "lean4", "julia", "r"]).optional(),
   profileDigest: z
