@@ -104,6 +104,7 @@ export async function runNativeCells(
   program: Buffer,
   sources: string[],
   signal?: AbortSignal,
+  diagnoseControl = false,
 ) {
   signal?.throwIfAborted();
 
@@ -143,6 +144,7 @@ export async function runNativeCells(
       const rHome = path.join(input, "lib/R");
       Object.assign(env, {
         R_HOME: rHome,
+        LANGUAGE: "en",
         TZDIR: path.join(input, "share/zoneinfo"),
         TZ: "UTC",
         R_USER: tmp,
@@ -166,6 +168,10 @@ export async function runNativeCells(
     );
     signal?.throwIfAborted();
     const result = await executeSandboxedOnce(spec, grant, signal);
+    if (diagnoseControl && result.exitCode !== 0 && process.env.GITHUB_ACTIONS === "true") {
+      const detail = result.stderr.toString("utf8").replaceAll(dir, "<stage>").replaceAll(host, "<host>").slice(-1600);
+      console.error("Native setup diagnostic", engine, JSON.stringify(detail));
+    }
     const line = result.stdout.toString().trimEnd().split("\n").at(-1);
     const rows = checkedRows(result, line?.startsWith("ADEPT_ROWS=") ? line.slice(11) : "", sources);
     return {
@@ -190,6 +196,8 @@ async function control(host: string, engine: Engine, source: string, profile: Pr
     profile,
     await bridge(engine),
     engine === "julia" ? ["string(VERSION)", "x=21", "2x"] : ["as.character(getRversion())", "x <- 21", "2*x"],
+    undefined,
+    true,
   );
   const plain = (i: number) =>
     rows[i]?.outputs.flatMap(o => ("data" in o ? [String(o.data["text/plain"])] : [])).join("");

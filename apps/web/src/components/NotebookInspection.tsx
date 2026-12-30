@@ -467,6 +467,7 @@ function NotebookBatch({
         if (live) {
           setRows(r);
           setSelected(r[0]?.runId);
+          if (r[0]?.engine) setEngine(r[0].engine);
           wait(false);
         }
       },
@@ -494,7 +495,10 @@ function NotebookBatch({
         if (answer.outcome === "running") timer = setTimeout(() => void poll(runId), 500);
         else setRows(r => r.map(row => (row.runId === runId ? answer : row)));
       } catch {
-        if (live) fail(true);
+        if (live) {
+          fail(true);
+          timer = setTimeout(() => void poll(runId), 3000);
+        }
       }
     }
     void poll(selected);
@@ -524,14 +528,18 @@ function NotebookBatch({
     }
   }
   if (!positions.length) return null;
+  const past = result && result.runId === selected && result.outcome !== "running" ? result : undefined;
+  const sameEngine = past && (past.engine ?? "python") === engine;
+  const sameProfile = profile?.state === "installed" && past?.profileDigest === profile.profileDigest;
   return (
     <details>
-      <summary>
+      <summary data-testid="notebook-run-toggle">
         {t("notebook.execute")} {running ? "…" : ""}
       </summary>
       <label>
         {t("notebook.engine")}
         <select
+          data-testid="notebook-engine"
           value={engine}
           disabled={busy || !!running}
           onChange={e => setEngine(e.target.value as NotebookEnvironment["engine"])}
@@ -587,7 +595,9 @@ function NotebookBatch({
         <button disabled={!positions.includes(current)} onClick={() => void run(positions.filter(i => i <= current))}>
           {t("notebook.prefix")}
         </button>
-        <button onClick={() => void run(positions)}>{t("notebook.all")}</button>
+        <button data-testid="notebook-run-all" onClick={() => void run(positions)}>
+          {t("notebook.all")}
+        </button>
       </fieldset>
       {running && (
         <button onClick={() => void rpc("notebook.cancel", { runId: running.runId }).catch(() => fail(true))}>
@@ -616,6 +626,27 @@ function NotebookBatch({
             </option>
           ))}
         </select>
+      )}
+      {past && (
+        <section style={{ overflowWrap: "anywhere" }}>
+          <p>{t("notebook.finishedSession")}</p>
+          <details>
+            <summary>
+              {t("notebook.executionOrder")} · {past.positions.length}
+            </summary>
+            <p>{past.positions.map(p => p + 1).join(" → ")}</p>
+            <code>{past.runId}</code>
+            {past.profileDigest && <p>SHA-256 · {past.profileDigest}</p>}
+          </details>
+          {sameEngine && past.profileDigest && !sameProfile && inventory && (
+            <p role="status">{t("notebook.kernelProfile")}</p>
+          )}
+          {sameEngine && sameProfile && (
+            <button disabled={busy || !!running || !inventory?.trusted} onClick={() => void run(past.positions)}>
+              {t("notebook.repeatBatch")}
+            </button>
+          )}
+        </section>
       )}
       {result?.runId === selected && result?.fault && <p role="alert">{t(`notebook.${result.fault}`)}</p>}
       {result?.runId === selected && result?.snapshotCheck && (
@@ -664,7 +695,10 @@ function NotebookBatch({
           <Parameter key={selected + ":" + i} locale={locale} widget={widget} position={position} apply={onInsert} />
         ))}
       {result?.runId === selected && result?.output && (
-        <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "32vh", overflow: "auto" }}>
+        <pre
+          data-testid="notebook-result"
+          style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "32vh", overflow: "auto" }}
+        >
           {result.output}
         </pre>
       )}

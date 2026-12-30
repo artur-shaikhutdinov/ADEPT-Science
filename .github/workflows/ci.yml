@@ -214,6 +214,7 @@ jobs:
             r-base=4.6.2
             r-irkernel=1.3.2
             r-jsonlite
+            r-renv=1.3.1
 
       - name: Install Julia reference toolchain
         if: steps.changes.outputs.docs_only != 'true'
@@ -228,6 +229,8 @@ jobs:
           ADEPT_R_PREFIX: ${{ steps.r_kernel.outputs.environment-path }}
         run: |
           $env:ADEPT_HOST_DIR = Join-Path $env:RUNNER_TEMP 'native-host'
+          node src/cli.ts notebook register-r $env:ADEPT_R_PREFIX
+          if ($LASTEXITCODE) { throw "R registration failed" }
           $env:JULIA_DEPOT_PATH = Join-Path $env:RUNNER_TEMP 'julia-depot'
           $env:JULIA_PROJECT = Join-Path $env:RUNNER_TEMP 'julia-project'
           $env:JULIA_PKG_PRECOMPILE_AUTO = '0'
@@ -238,8 +241,6 @@ jobs:
           $root = julia --startup-file=no -e 'print(dirname(Sys.BINDIR))'
           node src/cli.ts notebook register-julia $root $env:JULIA_PROJECT $env:JULIA_DEPOT_PATH
           if ($LASTEXITCODE) { throw "Julia registration failed" }
-          node src/cli.ts notebook register-r $env:ADEPT_R_PREFIX
-          if ($LASTEXITCODE) { throw "R registration failed" }
           "ADEPT_TEST_NATIVE_KERNELS=$env:ADEPT_HOST_DIR" | Add-Content $env:GITHUB_ENV
 
       - name: Unit & integration test suite

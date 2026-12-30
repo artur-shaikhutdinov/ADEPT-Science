@@ -51,6 +51,15 @@ try {
 
   // Isolated presentation fixture only. Never call a vendor or write to the user's diagnostics.
   fs.mkdirSync(hostDir, { recursive: true });
+  if (process.env.ADEPT_E2E_KERNELS) {
+    for (const engine of ["r", "julia"]) {
+      const name = engine + "-kernel";
+      fs.cpSync(path.join(process.env.ADEPT_E2E_KERNELS, "toolchains", name), path.join(hostDir, "toolchains", name), {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
+    }
+  }
   const diagnostics = new HarnessDiagnosticsStore(hostDir);
   const sample = {
     profileId: "minimax",
@@ -484,6 +493,24 @@ try {
       s => s.notebookCentered && s.notebookSaved.includes("v1"),
       "Notebook follows the active workspace tab",
     );
+    if (process.env.ADEPT_E2E_KERNELS) {
+      await win.run("click", "notebook-run-toggle");
+      for (const engine of ["r", "julia"]) {
+        await win.run("select", { id: "notebook-engine", value: engine });
+        await win.state(s => s.notebookEngine === engine && s.notebookRunnable, "Ready " + engine);
+        await win.run("click", "notebook-run-all");
+        const result = await win.state(
+          s =>
+            s.notebookRunnable &&
+            s.notebookResult?.includes(engine === "r" ? "[1] 42" : "42") &&
+            !s.notebookResult?.includes("result=42") &&
+            (engine !== "julia" || !s.notebookResult.includes("[1] 42")),
+          "Live " + engine + " cell",
+          { ms: 240000 },
+        );
+        record("notebook-live-" + engine, { text: result.notebookResult });
+      }
+    }
     await win.run("click", "desk-chat");
     await win.state(
       s => !s.notebookCentered && s.notebookSaved.includes("v1"),
