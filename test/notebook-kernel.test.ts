@@ -1,3 +1,4 @@
+import { moveSnapshot } from "../apps/server/src/data.ts";
 import { paperRpc } from "../apps/server/src/paper.ts";
 import { proposeNotebook, verifyNotebook } from "../apps/server/src/notebook-result.ts";
 import { checkedRows } from "../packages/execution/src/python-cells.ts";
@@ -172,6 +173,21 @@ test(
     );
     const paper = paperRpc(project, "manuscript.document.get", doc);
     assert.match(JSON.stringify(paper), new RegExp(attemptId));
+    const exported = path.join(dir, "exported");
+    const restored = path.join(dir, "restored");
+    await moveSnapshot(project.dir, exported, project);
+    await moveSnapshot(exported, restored);
+    const reopened = new Project(restored);
+    try {
+      assert.ok(reopened.verify().ok);
+      assert.equal(reopened.bindings.get(bindingId)?.accepted, attemptId);
+      assert.deepEqual(paperRpc(reopened, "manuscript.document.get", doc), paper);
+      const verifiedAgain = await verifyNotebook(reopened, installed, attemptId, "verify-restored");
+      assert.ok(verifiedAgain.passed);
+      assert.ok(reopened.verify().ok);
+    } finally {
+      reopened.close();
+    }
     const runData = JSON.parse(project.bytes(checked.reportDigest!).toString());
     const copiedCells = inspectNotebook(project.bytes(copy.digest)).cells;
     assert.equal(
