@@ -69,8 +69,8 @@ test("one thread has independent supervised sessions in two experiments and the 
     assert.equal((await start(worktreeId)).sessionId, sessionId);
     const { text } = await client.request("harness.turn.send", { sessionId, prompt: "[CHECK_CWD]" }, meta);
     assert.equal(
-      fs.realpathSync(text!.trim()),
-      fs.realpathSync(worktreeId ? path.join(hostDir, "worktrees", worktreeId) : root),
+      fs.realpathSync.native(text!.trim()),
+      fs.realpathSync.native(worktreeId ? path.join(hostDir, "worktrees", worktreeId) : root),
     );
   }
   assert.equal(ids.size, 3);

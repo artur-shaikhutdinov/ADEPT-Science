@@ -1244,7 +1244,7 @@ export function RightInspector(props: Props) {
           {desk &&
             desk.pid === summaryProjectId &&
             (desk.current?.left.kind === "notebook" ? (
-              <button onClick={() => desk.chat()}>← {desk.t("stand.Backtochat")}</button>
+              <button onClick={() => desk.chat()}>← {t("stand.Backtochat")}</button>
             ) : (
               <>
                 <button
@@ -1256,11 +1256,11 @@ export function RightInspector(props: Props) {
                       kind: "notebook",
                       digest: "notebook",
                       artifactId: "notebook",
-                      label: desk.t("notebook.title"),
+                      label: t("notebook.title"),
                     })
                   }
                 >
-                  ↖ {desk.t("stand.Openincenter")}
+                  ↖ {t("stand.Openincenter")}
                 </button>
                 <div ref={desk.notebookSlot} />
               </>
