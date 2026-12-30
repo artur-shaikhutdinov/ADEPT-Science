@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { digest, provenance } from "../packages/contracts/src/index.ts";
+import { insertParameter, digest, provenance } from "../packages/contracts/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { upload, save } from "../apps/server/src/notebooks.ts";
 import {
@@ -47,9 +47,9 @@ test(
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     });
     const cells = [
-      "a=6\nfrom IPython.display import display\nh=display('before',display_id=True)",
+      "import ipywidgets as widgets\nslider=widgets.IntSlider(value=6,min=1,max=9)\nvalues=[6]\nslider.observe(lambda ch:values.append(ch['new']),names='value')\na=6\nfrom IPython.display import display\nh=display('before',display_id=True)",
       "h.update('after')\nprint(a)",
-      "a*7",
+      "values[-1]*7+a-a",
       "1/0",
       "import time;time.sleep(45)",
     ].map((source, i) => ({
@@ -91,6 +91,21 @@ test(
     const done = await wait(first.runId);
     assert.equal(done.outcome, "completed");
     assert.match(done.output!, /6\s+\[3\] ok\s+42/);
+    assert.equal(done.controls?.[0].widget.variable, "slider");
+    const original = done.controls![0].widget;
+    assert.ok(original.kind === "IntSlider");
+    const snap = insertParameter(bytes, 0, { ...original, value: 9 }, "new-parameter");
+    upload(project, "snap", 0, Buffer.from(snap).toString("base64"));
+    const v = save(project, "snap", "snapshot-version", {
+      notebookId: randomUUID(),
+      name: "snapshot.ipynb",
+      previous: null,
+      size: snap.length,
+      digest: digest(Buffer.from(snap)),
+    });
+    const replay = startBatch(project, installed, "snapshot-replay", { versionId: v.eventId, positions: [0, 1, 2, 3] });
+    while (kernelBusy(project)) await new Promise(r => setTimeout(r, 50));
+    assert.match(notebookRun(project, v.eventId, replay.runId).output!, /\[4\] ok\s+63/);
     const saved = captureRun(project, versionId, first.runId, "snapshot");
     assert.deepEqual(captureRun(project, versionId, first.runId, "snapshot"), saved);
     assert.throws(() => captureRun(project, randomUUID(), first.runId, "snapshot"), /revision/);

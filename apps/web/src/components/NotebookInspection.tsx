@@ -4,6 +4,9 @@ import { useTranslate } from "../hooks/useTranslate.ts";
 import React from "react";
 import type { Send } from "../lib/dispatcher.ts";
 import {
+  insertParameter,
+  parameterSource,
+  type WidgetControl,
   editNotebook,
   notebookChunk,
   type NotebookVersion,
@@ -282,6 +285,16 @@ export function NotebookInspection({
       </fieldset>
       {rpc && view?.saved && !dirty && editing === undefined && (
         <NotebookBatch
+          onInsert={(after, widget) => {
+            try {
+              const bytes = insertParameter(view.book.exportOriginal(), after, widget, crypto.randomUUID());
+              setView({ ...view, book: inspectNotebook(bytes) });
+              setPosition(after + 1);
+              mark(true);
+            } catch {
+              setError("notebook.failure");
+            }
+          }}
           onCapture={saved => list(rows => [saved, ...rows])}
           key={view.saved.eventId}
           rpc={rpc}
@@ -395,6 +408,7 @@ export function NotebookInspection({
 }
 
 function NotebookBatch({
+  onInsert,
   onCapture,
   rpc,
   locale,
@@ -407,6 +421,7 @@ function NotebookBatch({
   versionId: string;
   positions: number[];
   current: number;
+  onInsert: (after: number, w: WidgetControl) => void;
   onCapture: (saved: NotebookVersion) => void;
 }) {
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
@@ -605,11 +620,57 @@ function NotebookBatch({
             {t("notebook.capture")}
           </button>
         ))}
+      {result?.runId === selected &&
+        result?.controls?.map(({ position, widget }, i) => (
+          <Parameter key={selected + ":" + i} locale={locale} widget={widget} position={position} apply={onInsert} />
+        ))}
       {result?.runId === selected && result?.output && (
         <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "32vh", overflow: "auto" }}>
           {result.output}
         </pre>
       )}
     </details>
+  );
+}
+
+function Parameter({
+  widget,
+  locale,
+  position,
+  apply,
+}: {
+  widget: WidgetControl;
+  locale: Locale;
+  position: number;
+  apply: (position: number, w: WidgetControl) => void;
+}) {
+  const t = useTranslate(locale);
+  const [setting, set] = React.useState(widget);
+  return (
+    <fieldset style={{ minWidth: 0 }}>
+      <legend>
+        {setting.description || setting.variable} · {setting.kind}
+      </legend>
+      <label>
+        {setting.variable}
+        {setting.kind === "Checkbox" ? (
+          <input type="checkbox" checked={setting.value} onChange={e => set({ ...setting, value: e.target.checked })} />
+        ) : (
+          <input
+            type="range"
+            min={setting.min}
+            max={setting.max}
+            step={setting.step}
+            value={setting.value}
+            onChange={e => set({ ...setting, value: e.target.valueAsNumber })}
+          />
+        )}
+      </label>
+      <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{parameterSource(setting)}</pre>
+      <p>{t("notebook.parameterHint")}</p>
+      <button onClick={() => apply(position, setting)}>
+        {t("notebook.addParameter")} {position + 1}
+      </button>
+    </fieldset>
   );
 }

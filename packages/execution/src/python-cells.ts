@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { normalizeSandboxGrant, digest } from "../../contracts/src/index.ts";
+import { widgetControl, normalizeSandboxGrant, digest } from "../../contracts/src/index.ts";
 import { prepareKernelSandbox } from "./sandbox.ts";
 import { executeSandboxedOnce, sandboxedRunError } from "./sandbox-runner.ts";
 
@@ -34,6 +34,7 @@ client=manager.client()
 client.start_channels()
 results=[]
 displays={}
+seen_controls={}
 try:
     for source in cells:
         msg=client.execute(source,allow_stdin=False)
@@ -67,7 +68,19 @@ try:
                 outputs.append({"output_type":kind,**data})
                 if kind in ("display_data","execute_result") and display_id:
                     displays.setdefault(display_id,[]).append(outputs[-1])
-        results.append({"message":msg,"status":reply["content"]["status"],"outputs":outputs})
+        controls=[]
+        if "ipywidgets" in sys.modules:
+            import ipywidgets as widgets
+            for name, obj in list(kernel.shell.user_ns.items()):
+                if len(seen_controls)>=64: break
+                if not (name.isascii() and name.isidentifier() and not name.startswith("_") and len(name)<=64): continue
+                if type(obj) not in (widgets.IntSlider,widgets.FloatSlider,widgets.Checkbox) or id(obj) in seen_controls: continue
+                props=dict(variable=name,kind=type(obj).__name__,description=obj.description[:128],value=obj.value)
+                if type(obj) is not widgets.Checkbox:
+                    props.update(min=obj.min,max=obj.max,step=obj.step or 1)
+                seen_controls[id(obj)]=props
+                controls.append(props)
+        results.append({"message":msg,"status":reply["content"]["status"],"outputs":outputs,"controls":controls})
         if results[-1]["status"]!="ok":
             break
 finally:
@@ -101,7 +114,12 @@ const output = z.discriminatedUnion("output_type", [
 ]);
 export const notebookRows = z
   .array(
-    z.strictObject({ message: z.string().min(1).max(256), status: z.enum(["ok", "error"]), outputs: z.array(output) }),
+    z.strictObject({
+      message: z.string().min(1).max(256),
+      status: z.enum(["ok", "error"]),
+      outputs: z.array(output),
+      controls: z.array(widgetControl).max(64).optional(),
+    }),
   )
   .min(1);
 export async function runPythonCells(

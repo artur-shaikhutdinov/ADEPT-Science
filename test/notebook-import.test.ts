@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inspectNotebook } from "../packages/contracts/src/notebook.ts";
+import { inspectNotebook, parameterSource, insertParameter } from "../packages/contracts/src/notebook.ts";
 
 const code = {
   cell_type: "code",
@@ -75,4 +75,19 @@ test("reject ambiguous identities, unsupported formats and invalid input", () =>
   assert.throws(() => inspectNotebook(Buffer.from('{"nbformat":3,"nbformat_minor":0,"metadata":{},"cells":[]}')));
   assert.throws(() => inspectNotebook(encode([{ ...code, source: [false] }])));
   assert.throws(() => inspectNotebook(Uint8Array.of(255)));
+});
+
+test("widget cell preview restricts generated code and clears stale results only in the new draft", () => {
+  const spec = { kind: "Checkbox" as const, description: "Ignored", variable: "include_error", value: true };
+  assert.equal(parameterSource(spec), "include_error.value = True");
+  assert.throws(() => parameterSource({ ...spec, variable: "print(1)" }));
+  assert.throws(() =>
+    parameterSource({ kind: "IntSlider", variable: "s", min: 0, max: 2, value: 3, step: 1, description: "" }),
+  );
+  const bytes = encode([code]);
+  const after = JSON.parse(new TextDecoder().decode(insertParameter(bytes, 0, spec, "new")));
+  assert.equal(after.cells[1].source, parameterSource(spec));
+  assert.equal(after.cells[0].outputs.length, 0);
+  assert.equal(inspectNotebook(bytes).cells[0].outputs.length, 4);
+  assert.throws(() => insertParameter(bytes, 1, spec, "new"));
 });

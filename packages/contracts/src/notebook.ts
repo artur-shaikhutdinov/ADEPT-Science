@@ -132,6 +132,60 @@ export function editNotebook(
   return result;
 }
 
+// Only named controls with a portable, literal Python value can become
+// parameter cells. Kernel-supplied strings are never interpolated as code.
+const controlBase = z.strictObject({
+  variable: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/),
+  description: z.string().max(128),
+});
+export const widgetControl = z
+  .discriminatedUnion("kind", [
+    controlBase.extend({ kind: z.literal("Checkbox"), value: z.boolean() }),
+    controlBase.extend({
+      kind: z.enum(["IntSlider", "FloatSlider"]),
+      min: z.number(),
+      max: z.number(),
+      step: z.number().positive(),
+      value: z.number(),
+    }),
+  ])
+  .refine(
+    w =>
+      w.kind === "Checkbox" ||
+      (w.min <= w.value &&
+        w.value <= w.max &&
+        (w.kind === "FloatSlider" || [w.min, w.max, w.value, w.step].every(Number.isSafeInteger))),
+  );
+export type WidgetControl = z.infer<typeof widgetControl>;
+export function parameterSource(control: WidgetControl) {
+  const w = widgetControl.parse(control);
+  return w.variable + ".value = " + (typeof w.value === "boolean" ? (w.value ? "True" : "False") : String(w.value));
+}
+export function insertParameter(original: Uint8Array, after: number, control: WidgetControl, id: string) {
+  const doc = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(original));
+  if (!Number.isSafeInteger(after) || doc.cells[after]?.cell_type !== "code") throw Error("Invalid widget position");
+  doc.cells.splice(after + 1, 0, {
+    cell_type: "code",
+    id,
+    metadata: { tags: ["parameters"] },
+    source: parameterSource(control),
+    execution_count: null,
+    outputs: [],
+  });
+  for (const c of doc.cells)
+    if (c.cell_type === "code") {
+      c.execution_count = null;
+      c.outputs = [];
+      delete c.metadata.trusted;
+      delete c.metadata.execution;
+    }
+  delete doc.metadata.widgets;
+  delete doc.metadata.adept_run;
+  const bytes = new TextEncoder().encode(JSON.stringify(doc));
+  if (bytes.length > notebookLimit) throw Error("Notebook too large");
+  inspectNotebook(bytes);
+  return bytes;
+}
 export type NotebookEnvironment = {
   engine: "python" | "lean4";
   version: string;
@@ -164,4 +218,5 @@ export type NotebookRun = NotebookBatch & {
   outcome: "running" | z.infer<typeof kernelExitSchema>["outcome"];
   reportDigest?: string;
   output?: string;
+  controls?: { position: number; widget: WidgetControl }[];
 };

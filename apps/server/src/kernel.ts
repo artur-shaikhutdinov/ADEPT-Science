@@ -14,6 +14,7 @@ import {
   inspectNotebook,
   ServiceError,
   type NotebookBatch,
+  widgetControl,
   type NotebookRun,
   type NotebookEnvironment,
   appFile,
@@ -108,6 +109,17 @@ export function notebookRun(p: Project, versionId: string, runId: string) {
   if (run.reportDigest) {
     if (p.objectByteLength(run.reportDigest) > 8388608) throw Error("Notebook report too large");
     const report = JSON.parse(p.bytes(run.reportDigest).toString("utf8"));
+    if (run.engine !== "lean4" && Array.isArray(report.rows)) {
+      run.controls = [];
+      for (const [i, row] of report.rows.entries()) {
+        if (!Array.isArray(row?.controls) || run.positions[i] === undefined) continue;
+        for (const w of row.controls) {
+          const parsed = widgetControl.safeParse(w);
+          if (parsed.success && run.controls.length < 64)
+            run.controls.push({ position: run.positions[i], widget: parsed.data });
+        }
+      }
+    }
     if (typeof report.text === "string") run.output = report.text.slice(0, 65536);
   }
   return run;
