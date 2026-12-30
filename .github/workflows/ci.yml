@@ -244,6 +244,10 @@ jobs:
           node scripts/v064-r-source-probe.ts
           if ($LASTEXITCODE) { throw "R package control failed" }
 
+      - name: Compare isolated oscillator branches and verify file and Git integration
+        if: steps.changes.outputs.docs_only != 'true'
+        run: node scripts/v064-experiment.ts
+
       - name: Verify cancellation of Python, R and Julia process trees
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
