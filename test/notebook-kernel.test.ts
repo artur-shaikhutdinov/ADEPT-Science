@@ -2,6 +2,7 @@ import { checkedRows } from "../packages/execution/src/python-cells.ts";
 import {
   packageInventory,
   nativeVersions,
+  nativeDiff,
   nativeProfile,
   restoreNative,
 } from "../packages/execution/src/native-cells.ts";
@@ -265,6 +266,8 @@ test("a corrupt native profile cannot replace another active revision or redirec
       JSON.stringify({ version: "test", environmentDigest: digest(id), executableDigest: digest(id) }),
     );
   }
+  assert.equal((await environments(host)).find(p => p.engine === "julia")?.state, "missing");
+  assert.ok((await nativeVersions(host, "julia")).every(v => !v.active));
   const pointer = path.join(root, "active");
   fs.writeFileSync(pointer, a);
   const pinned = await nativeProfile(host, "julia");
@@ -275,6 +278,11 @@ test("a corrupt native profile cannot replace another active revision or redirec
   await fs.promises.mkdir(path.join(pinned.source, "project"));
   fs.writeFileSync(path.join(pinned.source, "project", "Manifest.toml"), "");
   await assert.rejects(restoreNative(host, "julia", a), /Environment changed/);
+  await assert.rejects(nativeDiff(host, "julia", a), /Environment changed/);
+  fs.writeFileSync(path.join(root, "versions", a, "profile.json"), "broken");
+  const profiles = await nativeVersions(host, "julia");
+  assert.equal(profiles.find(p => p.id === a)?.state, "invalid");
+  assert.equal(profiles.find(p => p.active)?.id, b);
   assert.equal(fs.readFileSync(pointer, "utf8"), b);
 });
 

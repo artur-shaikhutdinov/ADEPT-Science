@@ -83,6 +83,9 @@ export async function nativeEnvironment(host: string, engine: Engine): Promise<N
     return { ...info, state: "missing" };
   }
   try {
+    const entries = await fs.readdir(home(host, engine));
+    if (entries.includes("versions") && !entries.includes("active") && !entries.includes("profile.json"))
+      return { ...info, state: "missing" };
     const { profile, profileDigest, source } = await nativeProfile(host, engine);
     return {
       ...info,
@@ -270,12 +273,47 @@ export async function nativeVersions(host: string, engine: Engine) {
   });
   if ((await fs.readdir(root)).includes("profile.json")) ids.unshift("initial");
   return Promise.all(
-    ids.map(async id => {
-      const { profile, profileDigest } = await nativeProfile(host, engine, id);
-      return { id, active: id === current, version: profile.version, profileDigest };
-    }),
+    ids
+      .filter(id => versionId.safeParse(id).success)
+      .map(async id => {
+        try {
+          const { profile, profileDigest } = await nativeProfile(host, engine, id);
+          return { id, active: id === current, version: profile.version, profileDigest };
+        } catch {
+          return { id, active: id === current, state: "invalid" };
+        }
+      }),
   );
 }
+// Inspect staged profiles without executing them. Activation always repeats the sandboxed control.
+export async function nativeDiff(host: string, engine: Engine, id: string) {
+  const root = home(host, engine);
+  const current = await activeId(root);
+  async function describe(selected: string) {
+    const { source, profile, profileDigest } = await nativeProfile(host, engine, selected);
+    if ((await stage(source)) !== profile.environmentDigest) throw Error("Environment changed");
+    const packages = await packageInventory(source, engine);
+    return { id: selected, version: profile.version, profileDigest, packages };
+  }
+  const target = await describe(versionId.parse(id));
+  const previous =
+    current === "initial" && !(await fs.readdir(root)).includes("profile.json")
+      ? null
+      : current === id
+        ? target
+        : await describe(current);
+  if (current !== (await activeId(root))) throw Error("Active environment changed during comparison");
+  const before = new Set(previous?.packages),
+    after = new Set(target.packages);
+  return {
+    engine,
+    previous,
+    target,
+    removed: [...before].filter(p => !after.has(p)),
+    added: [...after].filter(p => !before.has(p)),
+  };
+}
+
 export async function restoreNative(host: string, engine: Engine, id: string) {
   const { source, profile } = await nativeProfile(host, engine, versionId.parse(id));
   if ((await control(host, engine, source, profile)) !== profile.version) throw Error("Kernel version changed");
@@ -284,7 +322,14 @@ export async function restoreNative(host: string, engine: Engine, id: string) {
 }
 
 // Local CLI only. Validate in the same sandbox as a real run before atomically publishing the profile.
-export async function registerNative(host: string, engine: Engine, root: string, project?: string, depot?: string) {
+export async function registerNative(
+  host: string,
+  engine: Engine,
+  root: string,
+  project?: string,
+  depot?: string,
+  stageOnly = false,
+) {
   const target = home(host, engine);
   await fs.mkdir(path.dirname(target), { recursive: true });
   const tmp = await fs.mkdtemp(target + "-");
@@ -315,6 +360,7 @@ export async function registerNative(host: string, engine: Engine, root: string,
     const id = randomUUID();
     await fs.mkdir(path.join(target, "versions"), { recursive: true });
     await fs.rename(tmp, location(target, id));
+    if (stageOnly) return { engine, id, version, staged: true };
     await activate(target, id);
     return nativeEnvironment(host, engine);
   } finally {
