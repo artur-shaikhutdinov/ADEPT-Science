@@ -130,13 +130,28 @@ test(
     assert.equal(checked.snapshotCheck, "sameOutputs");
     const runData = JSON.parse(project.bytes(checked.reportDigest!).toString());
     const copiedCells = inspectNotebook(project.bytes(copy.digest)).cells;
-    assert.equal(compareCapture(project, replay.runId, copiedCells, { ...all, positions: [0] }, runData), "incomplete");
     assert.equal(
-      compareCapture(project, replay.runId, copiedCells, all, { ...runData, environmentDigest: "different" }),
+      compareCapture(project, replay.runId, copiedCells, { ...all, positions: [0] }, runData).snapshotCheck,
+      "incomplete",
+    );
+    assert.equal(
+      compareCapture(project, replay.runId, copiedCells, all, { ...runData, environmentDigest: "different" })
+        .snapshotCheck,
       "differentEnvironment",
     );
     runData.rows[3].outputs = [];
-    assert.equal(compareCapture(project, replay.runId, copiedCells, all, runData), "changedOutputs");
+    assert.deepEqual(checked.snapshotDifferences, []);
+    runData.rows[0].controls = [{ value: 42 }];
+    const changed = compareCapture(project, replay.runId, copiedCells, all, runData);
+    assert.equal(changed.snapshotCheck, "changedOutputs");
+    assert.deepEqual(
+      changed.snapshotDifferences?.map(({ position, field }) => [position, field]),
+      [
+        [0, "controls"],
+        [3, "outputs"],
+      ],
+    );
+    assert.equal(changed.snapshotDifferences?.[1].after, digest("[]"));
     const saved = captureRun(project, versionId, first.runId, "snapshot");
     assert.deepEqual(captureRun(project, versionId, first.runId, "snapshot"), saved);
     assert.throws(() => captureRun(project, randomUUID(), first.runId, "snapshot"), /revision/);

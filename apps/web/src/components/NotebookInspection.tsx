@@ -302,6 +302,7 @@ export function NotebookInspection({
           versionId={view.saved.eventId}
           positions={view.book.cells.filter(c => c.kind === "code").map(c => c.index)}
           current={position}
+          onPosition={setPosition}
         />
       )}
       {error && <p role="alert">{t(error)}</p>}
@@ -413,6 +414,7 @@ export function NotebookInspection({
 }
 
 function NotebookBatch({
+  onPosition,
   onInsert,
   onCapture,
   rpc,
@@ -426,6 +428,7 @@ function NotebookBatch({
   versionId: string;
   positions: number[];
   current: number;
+  onPosition: (index: number) => void;
   onInsert: (after: number, w: WidgetControl) => void;
   onCapture: (saved: NotebookVersion) => void;
 }) {
@@ -654,7 +657,21 @@ function NotebookBatch({
         </p>
       )}
       {result?.runId === selected && result?.snapshotCheck && (
-        <p role="status">{t(`notebook.${result.snapshotCheck}`)}</p>
+        <>
+          <p role="status">{t(`notebook.${result.snapshotCheck}`)}</p>
+          {result.snapshotDifferences?.map(({ position, field, before, after }) => (
+            <div key={position + field}>
+              <button disabled={!positions.includes(position)} onClick={() => onPosition(position)}>
+                {t("notebook.gotoCell")} {position + 1} ·{" "}
+                {t(field === "outputs" ? "notebook.outputDiff" : "notebook.controlDiff")}
+              </button>
+              <details style={{ overflowWrap: "anywhere" }}>
+                <summary>SHA-256</summary>
+                <code>{before}</code> → <code>{after}</code>
+              </details>
+            </div>
+          ))}
+        </>
       )}
       {result?.runId === selected &&
         result?.reportDigest &&

@@ -16,6 +16,7 @@ import {
   ServiceError,
   type NotebookBatch,
   snapshotCheck,
+  snapshotDifferences,
   widgetControl,
   type NotebookRun,
   type NotebookEnvironment,
@@ -127,6 +128,7 @@ export function notebookRun(p: Project, versionId: string, runId: string) {
       }
     }
     if (report.snapshotCheck) run.snapshotCheck = snapshotCheck.parse(report.snapshotCheck);
+    if (report.snapshotDifferences) run.snapshotDifferences = snapshotDifferences.parse(report.snapshotDifferences);
     if (typeof report.text === "string") run.output = report.text.slice(0, 65536);
   }
   return run;
@@ -213,9 +215,9 @@ export function compareCapture(
     environmentDigest?: string;
     adapterDigest?: string;
   },
-) {
+): Pick<NotebookRun, "snapshotDifferences"> & { snapshotCheck: NonNullable<NotebookRun["snapshotCheck"]> } {
   const source = p.events.find(e => e.eventId === sourceRun && e.type === "NotebookBatchStarted");
-  if (!source) return "incomplete";
+  if (!source) return { snapshotCheck: "incomplete" };
   const original = notebookRuns(p, String(source.data.versionId)).find(r => r.runId === sourceRun);
   const positions = cells.filter(c => c.kind === "code").map(c => c.index);
   if (
@@ -226,7 +228,7 @@ export function compareCapture(
     result.rows.length !== positions.length ||
     result.rows.some(r => r.status !== "ok")
   )
-    return "incomplete";
+    return { snapshotCheck: "incomplete" };
   if (p.objectByteLength(original.reportDigest) > 8388608) throw Error("Notebook report too large");
   const report = JSON.parse(p.bytes(original.reportDigest).toString("utf8"));
   if (
@@ -235,7 +237,7 @@ export function compareCapture(
     report.environmentDigest !== result.environmentDigest ||
     report.adapterDigest !== result.adapterDigest
   )
-    return "differentEnvironment";
+    return { snapshotCheck: "differentEnvironment" };
   const rows = notebookRows.parse(report.rows);
   if (
     rows.length !== positions.length ||
@@ -246,9 +248,17 @@ export function compareCapture(
         rows[i].status !== "ok",
     )
   )
-    return "incomplete";
-  const comparable = (row: (typeof result.rows)[number]) => canonical([row.outputs, row.controls ?? []]);
-  return rows.every((row, i) => comparable(row) === comparable(result.rows[i])) ? "sameOutputs" : "changedOutputs";
+    return { snapshotCheck: "incomplete" };
+  const differences: NonNullable<NotebookRun["snapshotDifferences"]> = [];
+  for (const [i, row] of rows.entries()) {
+    for (const field of ["outputs", "controls"] as const) {
+      const before = canonical(row[field] ?? []);
+      const after = canonical(result.rows[i][field] ?? []);
+      if (before !== after)
+        differences.push({ position: positions[i], field, before: digest(before), after: digest(after) });
+    }
+  }
+  return { snapshotCheck: differences.length ? "changedOutputs" : "sameOutputs", snapshotDifferences: differences };
 }
 export function startBatch(p: Project, hostDir: string, requestId: string, input: NotebookBatch) {
   p.assertHealthy();
@@ -341,9 +351,7 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
         predecessors: i ? [runId + "/" + (i - 1)] : [],
         message: r.message,
       }));
-      const comparison = version.capturedRunId
-        ? { snapshotCheck: compareCapture(p, version.capturedRunId, cells, batch, result) }
-        : {};
+      const comparison = version.capturedRunId ? compareCapture(p, version.capturedRunId, cells, batch, result) : {};
       reportDigest = p.json({ ...result, ...comparison, trace, text: text.slice(0, 65536) });
       outcome = result.rows.every(r => r.status === "ok") ? "completed" : "failed";
     } catch (e) {

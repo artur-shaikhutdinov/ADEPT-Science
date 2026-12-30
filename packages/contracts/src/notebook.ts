@@ -234,12 +234,23 @@ export const kernelExitSchema = z.strictObject({
     .optional(),
 });
 export const snapshotCheck = z.enum(["differentEnvironment", "incomplete", "changedOutputs", "sameOutputs"]);
+export const snapshotDifferences = z
+  .array(
+    z.strictObject({
+      position: z.number().int().nonnegative(),
+      field: z.enum(["outputs", "controls"]),
+      before: z.string().regex(/^[0-9a-f]{64}$/),
+      after: z.string().regex(/^[0-9a-f]{64}$/),
+    }),
+  )
+  .max(2048);
 export type NotebookRun = NotebookBatch & {
   fault?: z.infer<typeof kernelFault>;
   runId: string;
   outcome: "running" | z.infer<typeof kernelExitSchema>["outcome"];
   reportDigest?: string;
   output?: string;
+  snapshotDifferences?: z.infer<typeof snapshotDifferences>;
   snapshotCheck?: z.infer<typeof snapshotCheck>;
   controls?: { position: number; widget: WidgetControl }[];
 };
