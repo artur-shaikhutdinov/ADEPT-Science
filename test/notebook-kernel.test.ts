@@ -1,3 +1,4 @@
+import { kernelFolder } from "../packages/execution/src/kernel-install.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -25,7 +26,7 @@ test("environment inventory distinguishes missing installations from damaged pro
     ["missing", "missing"],
   );
   for (const p of profiles)
-    fs.mkdirSync(path.join(root, "toolchains", (p.engine === "python" ? "ipykernel-" : "lean-") + p.version), {
+    fs.mkdirSync(p.engine === "python" ? kernelFolder(root) : path.join(root, "toolchains", "lean-" + p.version), {
       recursive: true,
     });
   const invalid = await environments(root);

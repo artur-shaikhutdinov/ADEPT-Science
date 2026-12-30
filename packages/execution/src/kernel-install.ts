@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
-import { appFile } from "../../contracts/src/index.ts";
+import { appFile, digest } from "../../contracts/src/index.ts";
 import { managerArtifacts, prepareManager } from "./managers.ts";
 import { extract, fileDigest } from "./archives.ts";
 import { z } from "zod";
@@ -24,9 +24,14 @@ function interpreter(dir: string) {
   if (!exe.startsWith(fs.realpathSync(dir) + path.sep)) throw Error("Invalid kernel location");
   return exe;
 }
+export function kernelFolder(hostDir: string, lockHash = digest(fs.readFileSync(appFile("science/ipykernel.lock")))) {
+  return path.join(hostDir, "toolchains", "ipykernel-" + python + "-" + lockHash.slice(0, 12));
+}
 export function kernelProfile(hostDir: string) {
-  const dir = path.join(hostDir, "toolchains", "ipykernel-" + python);
+  const lockDigest = digest(fs.readFileSync(appFile("science/ipykernel.lock")));
+  const dir = kernelFolder(hostDir, lockDigest);
   const pin = pinSchema.parse(JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8")));
+  if (pin.lockDigest !== lockDigest) throw Error("Kernel lock changed");
   return { ...pin, exe: interpreter(dir), dependencies: path.join(dir, "packages") };
 }
 export async function installKernel(hostDir: string, signal?: AbortSignal) {
@@ -38,7 +43,7 @@ export async function installKernel(hostDir: string, signal?: AbortSignal) {
   fs.mkdirSync(root, { recursive: true });
   const lock = appFile("science/ipykernel.lock");
   const lockDigest = await fileDigest(lock, signal);
-  const dest = path.join(root, "ipykernel-" + python);
+  const dest = kernelFolder(hostDir, lockDigest);
   async function check(dir: string, expected?: z.infer<typeof pinSchema>) {
     const exe = interpreter(dir);
     const executableDigest = await fileDigest(exe, signal);
@@ -52,7 +57,7 @@ export async function installKernel(hostDir: string, signal?: AbortSignal) {
         executableDigest,
         environmentDigest: expected?.environmentDigest,
       },
-      ["import platform; assert platform.python_version() == '" + python + "'; a=6", "a*7"],
+      ["import platform, ipywidgets, plotly; assert platform.python_version() == '" + python + "'; a=6", "a*7"],
       signal,
     );
     const value = result.rows[1]?.outputs[0];

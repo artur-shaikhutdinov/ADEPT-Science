@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { runLeanCells } from "../../../packages/execution/src/lean.ts";
 import { fileDigest } from "../../../packages/execution/src/archives.ts";
 import { version as leanVersion } from "../../../packages/execution/src/lean-install.ts";
-import { kernelProfile, python } from "../../../packages/execution/src/kernel-install.ts";
+import { kernelFolder, kernelProfile, python } from "../../../packages/execution/src/kernel-install.ts";
 
 import { randomUUID } from "node:crypto";
 import { notebookVersionSchema, notebookLimit } from "../../../packages/contracts/src/index.ts";
@@ -141,7 +141,7 @@ export async function environments(hostDir: string): Promise<NotebookEnvironment
     (["python", "lean4"] as const).map(async (engine): Promise<NotebookEnvironment> => {
       const version = engine === "python" ? python : leanVersion;
       const info = { engine, version, packages: [] as string[] };
-      const dir = path.join(tools, (engine === "python" ? "ipykernel-" : "lean-") + version);
+      const dir = engine === "python" ? kernelFolder(hostDir) : path.join(tools, "lean-" + version);
       if (!fs.existsSync(dir)) return { ...info, state: "missing" };
       try {
         if (engine === "lean4") {
