@@ -228,7 +228,11 @@ jobs:
         env:
           ADEPT_R_PREFIX: ${{ steps.r_kernel.outputs.environment-path }}
         run: |
-          $env:ADEPT_HOST_DIR = Join-Path $env:RUNNER_TEMP 'native-host'
+          # R normalizes each ancestor of its library path. Use the runner's user profile
+          # rather than granting AppContainer access to the shared Windows build volume.
+          $base = if ($IsWindows) { $env:LOCALAPPDATA } else { $env:RUNNER_TEMP }
+          $env:ADEPT_HOST_DIR = Join-Path $base ("native-host-" + [guid]::NewGuid())
+          "ADEPT_E2E_KERNELS=$env:ADEPT_HOST_DIR" | Add-Content $env:GITHUB_ENV
           node src/cli.ts notebook register-r $env:ADEPT_R_PREFIX
           if ($LASTEXITCODE) { throw "R registration failed" }
           $env:JULIA_DEPOT_PATH = Join-Path $env:RUNNER_TEMP 'julia-depot'
@@ -242,6 +246,15 @@ jobs:
           node src/cli.ts notebook register-julia $root $env:JULIA_PROJECT $env:JULIA_DEPOT_PATH
           if ($LASTEXITCODE) { throw "Julia registration failed" }
           "ADEPT_TEST_NATIVE_KERNELS=$env:ADEPT_HOST_DIR" | Add-Content $env:GITHUB_ENV
+
+      - name: Verify package build and cancellation of live R and Julia process trees
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node scripts/v064-r-source-probe.ts
+          if ($LASTEXITCODE) { throw "R package control failed" }
+          node scripts/v064-native-cancel.ts
+          if ($LASTEXITCODE) { throw "Kernel process tree survived cancellation" }
 
       - name: Unit & integration test suite
         if: steps.changes.outputs.docs_only != 'true'

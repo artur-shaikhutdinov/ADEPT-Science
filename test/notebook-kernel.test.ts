@@ -1,5 +1,10 @@
 import { checkedRows } from "../packages/execution/src/python-cells.ts";
-import { nativeVersions, nativeProfile, restoreNative } from "../packages/execution/src/native-cells.ts";
+import {
+  packageInventory,
+  nativeVersions,
+  nativeProfile,
+  restoreNative,
+} from "../packages/execution/src/native-cells.ts";
 import { kernelFolder } from "../packages/execution/src/kernel-install.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -252,6 +257,8 @@ test("a corrupt native profile cannot replace another active revision or redirec
   assert.notEqual((await nativeProfile(host, "julia")).source, pinned.source);
   assert.equal((await nativeVersions(host, "julia")).find(v => v.active)?.id, b);
   await assert.rejects(restoreNative(host, "julia", "../escape"));
+  await fs.promises.mkdir(path.join(pinned.source, "project"));
+  fs.writeFileSync(path.join(pinned.source, "project", "Manifest.toml"), "");
   await assert.rejects(restoreNative(host, "julia", a), /Environment changed/);
   assert.equal(fs.readFileSync(pointer, "utf8"), b);
 });
@@ -267,4 +274,19 @@ test("kernel failures take precedence over output and malformed replies do not l
     assert.throws(() => checkedRows({ ...result, ...change }, "bad response", ["x"]), { code });
   const row = { message: "same", status: "ok", outputs: [] };
   assert.throws(() => checkedRows(result, JSON.stringify([row, row]), ["x", "y"]), { code: "kernelReply" });
+});
+
+test("native package inventory exposes only names and versions", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-meta-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const library = path.join(dir, "lib/R/library/IRkernel");
+  fs.mkdirSync(library, { recursive: true });
+  fs.writeFileSync(path.join(library, "DESCRIPTION"), "Package: IRkernel\r\nVersion: 1.3.2\r\nAuthor: private");
+  fs.mkdirSync(path.join(dir, "project"));
+  fs.writeFileSync(
+    path.join(dir, "project", "Manifest.toml"),
+    '[[deps.IJulia]]\npath = "/private"\nversion = "1.34.5"\n[[deps.Example]]\nversion = "/private"',
+  );
+  assert.deepEqual(await packageInventory(dir, "r"), ["IRkernel 1.3.2"]);
+  assert.deepEqual(await packageInventory(dir, "julia"), ["Example", "IJulia 1.34.5"]);
 });

@@ -46,6 +46,35 @@ export async function nativeProfile(host: string, engine: Engine, selected?: str
   const program = await bridge(engine);
   return { source, profile, program, profileDigest: digest(JSON.stringify([engine, profile, digest(program)])) };
 }
+// Only expose constrained package names and versions, never full lockfiles or local paths.
+export async function packageInventory(source: string, engine: Engine) {
+  const items: string[] = [];
+  const add = (name: string, version?: string) => {
+    if (!/^[A-Za-z][A-Za-z0-9._]{0,127}$/.test(name)) return;
+    items.push(version && /^[0-9][A-Za-z0-9.+_-]{0,63}$/.test(version) ? name + " " + version : name);
+  };
+  const read = async (file: string) => {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw Error("Invalid package metadata");
+    return fs.readFile(file, "utf8");
+  };
+  if (engine === "julia") {
+    const text = await read(path.join(source, "project", "Manifest.toml"));
+    for (const section of text.split(/^\[\[deps\./m).slice(1)) {
+      const name = section.match(/^([A-Za-z0-9_]+)\]\]/)?.[1];
+      if (name) add(name, section.match(/^version\s*=\s*"([^"]+)"/m)?.[1]);
+    }
+  } else {
+    const lib = path.join(source, "lib/R/library");
+    for (const entry of await fs.readdir(lib, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const text = await read(path.join(lib, entry.name, "DESCRIPTION"));
+      if (text.match(/^Package:[ \t]*([^\s]+)/m)?.[1] === entry.name)
+        add(entry.name, text.match(/^Version:[ \t]*([^\s]+)/m)?.[1]);
+    }
+  }
+  return items.sort();
+}
 export async function nativeEnvironment(host: string, engine: Engine): Promise<NotebookEnvironment> {
   const info = { engine, version: "—", packages: [engine === "julia" ? "IJulia" : "IRkernel"] };
   try {
@@ -54,10 +83,11 @@ export async function nativeEnvironment(host: string, engine: Engine): Promise<N
     return { ...info, state: "missing" };
   }
   try {
-    const { profile, profileDigest } = await nativeProfile(host, engine);
+    const { profile, profileDigest, source } = await nativeProfile(host, engine);
     return {
       ...info,
       version: profile.version,
+      packages: await packageInventory(source, engine),
       profileDigest,
       executableDigest: profile.executableDigest,
       state: "installed",
@@ -145,6 +175,8 @@ export async function runNativeCells(
       Object.assign(env, {
         R_HOME: rHome,
         LANGUAGE: "en",
+        // Windows R rejects spaces in R_TempDir. The process always starts in the sibling out directory.
+        TMPDIR: windows && tmp.includes(" ") ? "../tmp" : tmp,
         TZDIR: path.join(input, "share/zoneinfo"),
         TZ: "UTC",
         R_USER: tmp,
@@ -166,6 +198,7 @@ export async function runNativeCells(
       path.join(input, executable(engine)),
       profile.version,
     );
+    if (!jl && process.platform === "darwin" && tmp.includes(" ")) spec.env.TMPDIR = "../tmp";
     signal?.throwIfAborted();
     const result = await executeSandboxedOnce(spec, grant, signal);
     if (diagnoseControl && result.exitCode !== 0 && process.env.GITHUB_ACTIONS === "true") {
@@ -189,6 +222,7 @@ export async function runNativeCells(
 }
 
 async function control(host: string, engine: Engine, source: string, profile: Profile) {
+  await packageInventory(source, engine);
   const { rows } = await runNativeCells(
     host,
     engine,

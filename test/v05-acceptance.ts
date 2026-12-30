@@ -19,7 +19,14 @@ import {
   until,
 } from "./desktop-fixture.ts";
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V05 приемка "));
+const tmp = fs.mkdtempSync(
+  path.join(
+    process.platform === "win32" && process.env.ADEPT_E2E_KERNELS && process.env.LOCALAPPDATA
+      ? process.env.LOCALAPPDATA
+      : os.tmpdir(),
+    "ADEPT V05 приемка ",
+  ),
+);
 const hostDir = path.join(tmp, "host");
 const projectDir = path.join(tmp, "project");
 const profile = path.join(tmp, "profile");
@@ -501,13 +508,15 @@ try {
         await win.run("click", "notebook-run-all");
         const result = await win.state(
           s =>
-            s.notebookRunnable &&
-            s.notebookResult?.includes(engine === "r" ? "[1] 42" : "42") &&
-            !s.notebookResult?.includes("result=42") &&
-            (engine !== "julia" || !s.notebookResult.includes("[1] 42")),
+            s.notebookFault ||
+            (s.notebookRunnable &&
+              s.notebookResult?.includes(engine === "r" ? "[1] 42" : "42") &&
+              !s.notebookResult?.includes("result=42") &&
+              (engine !== "julia" || !s.notebookResult.includes("[1] 42"))),
           "Live " + engine + " cell",
           { ms: 240000 },
         );
+        assert.ok(!result.notebookFault, result.notebookFault);
         record("notebook-live-" + engine, { text: result.notebookResult });
       }
     }

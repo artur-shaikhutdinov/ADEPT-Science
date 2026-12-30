@@ -648,7 +648,11 @@ function NotebookBatch({
           )}
         </section>
       )}
-      {result?.runId === selected && result?.fault && <p role="alert">{t(`notebook.${result.fault}`)}</p>}
+      {result?.runId === selected && result?.fault && (
+        <p data-testid="notebook-fault" role="alert">
+          {t(`notebook.${result.fault}`)}
+        </p>
+      )}
       {result?.runId === selected && result?.snapshotCheck && (
         <p role="status">{t(`notebook.${result.snapshotCheck}`)}</p>
       )}
