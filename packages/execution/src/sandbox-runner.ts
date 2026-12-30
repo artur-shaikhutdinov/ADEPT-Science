@@ -115,7 +115,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
   }
 }
 
-export function executeSandboxedOnce<T extends ScriptRuntime | "lean">(
+export function executeSandboxedOnce<T extends ScriptRuntime | "lean" | "julia" | "r">(
   spec: SandboxSpawnSpec & { runtimeInfo: { runtime: T; exe: string; version: string } },
   grant: SandboxGrant,
   signal?: AbortSignal,
