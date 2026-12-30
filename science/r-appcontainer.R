@@ -6,15 +6,39 @@ if (.Platform$OS.type == "windows") {
     root <- chartr("\\", "/", R.home("library"))
     if (inherits(try(original(root, mustWork=TRUE), silent=TRUE), "try-error")) {
       stopifnot(dir.exists(root))
-      # The host staged this immutable tree without links. Only accept literal,
-      # existing paths under that tree. Delegate every other case to base R.
+      # R CMD INSTALL changes its working directory to the source package. Its
+      # relative DESCRIPTION and the temporary library live under the job's tmp.
+      input <- chartr("\\", "/", Sys.getenv("ADEPT_INPUT_DIR"))
+      stopifnot(nzchar(input), startsWith(root, paste0(input, "/")))
+      scratch <- file.path(dirname(input), "tmp")
+      literal <- function(p) {
+        if (!nzchar(p) || !file.exists(p)) return(NA_character_)
+        if (!grepl("^(?:[A-Za-z]:|/|~)", p, perl=TRUE)) p <- file.path(getwd(), p)
+        p <- chartr("\\", "/", p)
+        base <- if (p == root || startsWith(p, paste0(root, "/"))) root else scratch
+        if (p == base) return(base)
+        if (!startsWith(p, paste0(base, "/"))) return(NA_character_)
+        result <- base
+        for (part in strsplit(substring(p, nchar(base)+2L), "/", fixed=TRUE)[[1L]]) {
+          if (part == ".") next
+          if (part == "..") {
+            if (result == base) return(NA_character_)
+            result <- dirname(result)
+          } else {
+            if (!nzchar(part) || grepl("[. ]$|:", part)) return(NA_character_)
+            result <- file.path(result, part)
+            if (base == scratch && !identical(Sys.readlink(result), "")) return(NA_character_)
+          }
+        }
+        if (file.exists(result)) result else NA_character_
+      }
       normalize <- function(path, winslash="\\", mustWork=NA) {
-        p <- chartr("\\", "/", path)
-        if (is.character(path) && !anyNA(path) && winslash %in% c("/", "\\") &&
-            all(p == root | startsWith(p, paste0(root, "/"))) &&
-            !any(grepl("(^|/)\\.{1,2}(/|$)|//|[. ](/|$)|:", substring(p, nchar(root)+1L))) &&
-            all(file.exists(p))) return(chartr("/", winslash, p))
-        original(path, winslash, mustWork)
+        if (!is.character(path) || anyNA(path) || !winslash %in% c("/", "\\"))
+          return(original(path, winslash, mustWork))
+        p <- vapply(chartr("\\", "/", path), literal, character(1L), USE.NAMES=FALSE)
+        other <- is.na(p)
+        if (any(other)) p[other] <- original(path[other], winslash, mustWork)
+        chartr("/", winslash, p)
       }
       unlockBinding("normalizePath", baseenv())
       assign("normalizePath", normalize, baseenv())
