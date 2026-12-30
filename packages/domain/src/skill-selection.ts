@@ -95,6 +95,12 @@ export function copyReceipt(e: EventRecord): SkillCopyReceipt {
   return { pinEventId, eventId: e.eventId, fileCount: files.length, bytes: files.reduce((sum, f) => sum + f.size, 0) };
 }
 
+function transferState(revision: SkillRevision, rules: SkillPolicies) {
+  if (revision.sourceId === "builtin") return "bundled";
+  if (revision.libraryAllowsCopy === false || revision.manifest.distribution !== "copy-permitted") return "restricted";
+  return rules.policies.find(p => p.skillId === revision.skillId)?.allowCopy ? "needsConsent" : "reference";
+}
+
 // A portable snapshot preserves evidence. It confers no authority to execute the copied files.
 export function skillPortability(
   catalog: readonly SkillRevision[],
@@ -104,18 +110,7 @@ export function skillPortability(
   const current = pins.map(({ eventId, pin }) => {
     const revision = catalog.find(s => sameRevision(s, pin));
     const copy = rules.copies.find(c => c.pinEventId === eventId);
-    const policy = rules.policies.find(p => p.skillId === pin.skillId);
-    const status = copy
-      ? "archived"
-      : !revision
-        ? "missing"
-        : pin.sourceId === "builtin"
-          ? "bundled"
-          : revision.libraryAllowsCopy === false || revision.manifest.distribution !== "copy-permitted"
-            ? "restricted"
-            : !policy?.allowCopy
-              ? "reference"
-              : "needsConsent";
+    const status = copy ? "archived" : revision ? transferState(revision, rules) : "missing";
     return {
       pin,
       eventId,
@@ -123,8 +118,20 @@ export function skillPortability(
       sourceAvailable: !!revision,
       fileCount: copy?.fileCount ?? revision?.files.length,
       bytes: copy?.bytes ?? revision?.files.reduce((n, f) => n + f.size, 0),
-    };
+    } as const;
   });
+  const candidates = catalog
+    .filter(s => !pins.some(p => sameRevision(s, p.pin)))
+    .map(revision => {
+      const { sourceId, skillId, version, digest, files } = revision;
+      return {
+        pin: { sourceId, skillId, version, digest },
+        status: transferState(revision, rules),
+        fileCount: files.length,
+        bytes: files.reduce((n, f) => n + f.size, 0),
+        locked: !!rules.policies.find(p => p.skillId === skillId)?.mandatoryPinEventId,
+      } as const;
+    });
   const historicalCopies = rules.copies.filter(c => !pins.some(p => p.eventId === c.pinEventId));
-  return { current, historicalCopies, recordedBytes: rules.copies.reduce((n, c) => n + c.bytes, 0) };
+  return { current, candidates, historicalCopies, recordedBytes: rules.copies.reduce((n, c) => n + c.bytes, 0) };
 }

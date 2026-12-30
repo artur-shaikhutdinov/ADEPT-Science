@@ -158,6 +158,23 @@ test("pins take precedence over priority and copy consent only covers the select
   const lab = { ...skill, sourceId: "lab" };
   const policy = { priority: [], allowCopy: true };
   const both = [skill, lab];
+  const preview = skillPortability(
+    [
+      { ...lab, libraryAllowsCopy: false },
+      { ...skill, libraryAllowsCopy: true },
+    ],
+    [],
+    {
+      policies: [{ ...policy, skillId: "units", mandatoryPinEventId: null, eventId: "policy" }],
+      copies: [],
+    },
+  );
+  assert.deepEqual(
+    preview.candidates.map(c => c.status),
+    ["restricted", "needsConsent"],
+  );
+  assert.equal(preview.recordedBytes, 0);
+  assert.equal(preview.current.length, 0);
   assert.equal(selectSkill("units", both, policy).state, "choose");
   assert.deepEqual(selectSkill("units", both, { ...policy, priority: ["lab"] }), { state: "confirm", revision: lab });
   assert.deepEqual(selectSkill("units", both, { ...policy, priority: ["lab"] }, skill), {

@@ -73,6 +73,7 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
   );
   const revision = ordered[index];
   const current = pins.find(item => item.pin.skillId === revision?.skillId);
+  const prospective = revision && report.candidates.find(c => sameRevision(revision, c.pin));
   const matches = revision && current && sameRevision(revision, current.pin);
   const policy = rules.policies.find(p => p.skillId === revision?.skillId);
   const copy = rules.copies.find(c => c.pinEventId === current?.eventId);
@@ -184,7 +185,7 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
                     </strong>{" "}
                     · {item.pin.sourceId}
                     <p>
-                      {t(("skills.transfer." + item.status) as Parameters<typeof translate>[1])}
+                      {t(`skills.transfer.${item.status}`)}
                       {item.bytes !== undefined ? " · " + item.bytes + " B" : ""}
                     </p>
                   </div>
@@ -248,6 +249,12 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
                   ))}
                 </details>
                 <small>{t("skills.reference")}</small>
+                {prospective && (
+                  <p data-testid="skill-portability-preview">
+                    {t("skills.portability")} · {t(`skills.transfer.${prospective.status}`)} · {prospective.fileCount} ·{" "}
+                    {prospective.bytes} B
+                  </p>
+                )}
                 <details>
                   <summary>{t("skills.policy")}</summary>
                   <label>
