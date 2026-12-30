@@ -1,3 +1,4 @@
+import { environmentCommand, type EnvironmentReply } from "../notebook.ts";
 import { snapshotName, batchSchema, type NotebookEnvironment, type NotebookRun } from "../notebook.ts";
 import { notebookChunk, notebookLimit, notebookSaveSchema, type NotebookVersion } from "../notebook.ts";
 import { z } from "zod";
@@ -193,6 +194,11 @@ export const projectsMethods = {
     localOnly: "Local only",
     params: z.object({ src: requiredText("src path"), dest: requiredText("dest path") }),
     errors: ["CORRUPT_STORE", "PROJECT_TOO_NEW"],
+  }),
+  "environment.manage": returns<EnvironmentReply>()({
+    localOnly: "Local only",
+    params: z.strictObject({ projectId, command: environmentCommand }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "INVALID_REQUEST", "CONFIG_CONFLICT"],
   }),
   "environment.list": returns<{ trusted: boolean; profiles: NotebookEnvironment[] }>()({
     params: z.strictObject({ projectId }),

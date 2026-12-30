@@ -286,7 +286,15 @@ export async function nativeVersions(host: string, engine: Engine) {
     if (e.code !== "ENOENT") throw e;
     return [] as string[];
   });
-  if ((await fs.readdir(root)).includes("profile.json")) ids.unshift("initial");
+  if (
+    (
+      await fs.readdir(root).catch((e: NodeJS.ErrnoException) => {
+        if (e.code !== "ENOENT") throw e;
+        return [] as string[];
+      })
+    ).includes("profile.json")
+  )
+    ids.unshift("initial");
   return Promise.all(
     ids
       .filter(id => versionId.safeParse(id).success)
@@ -307,12 +315,12 @@ export async function nativeVersions(host: string, engine: Engine) {
   );
 }
 // Inspect staged profiles without executing them. Activation always repeats the sandboxed control.
-export async function nativeDiff(host: string, engine: Engine, id: string) {
+export async function nativeDiff(host: string, engine: Engine, id: string, signal?: AbortSignal) {
   const root = home(host, engine);
   const current = await activeId(root);
   async function describe(selected: string) {
     const { source, profile, profileDigest } = await nativeProfile(host, engine, selected);
-    if ((await stage(source)) !== profile.environmentDigest) throw Error("Environment changed");
+    if ((await stage(source, undefined, signal)) !== profile.environmentDigest) throw Error("Environment changed");
     const packages = await packageInventory(source, engine);
     return { id: selected, version: profile.version, profileDigest, packages };
   }
@@ -335,9 +343,17 @@ export async function nativeDiff(host: string, engine: Engine, id: string) {
   };
 }
 
-export async function restoreNative(host: string, engine: Engine, id: string) {
+export async function restoreNative(
+  host: string,
+  engine: Engine,
+  id: string,
+  signal?: AbortSignal,
+  check?: () => Promise<void>,
+) {
   const { source, profile } = await nativeProfile(host, engine, versionId.parse(id));
-  if ((await control(host, engine, source, profile)) !== profile.version) throw Error("Kernel version changed");
+  if ((await control(host, engine, source, profile, signal)) !== profile.version) throw Error("Kernel version changed");
+  await check?.();
+  signal?.throwIfAborted();
   await activate(home(host, engine), id);
   return nativeEnvironment(host, engine);
 }

@@ -1,4 +1,5 @@
 import type { NotebookRun, NotebookEnvironment } from "../../../../packages/contracts/src/browser.ts";
+import { NotebookEnvironmentManager } from "./NotebookEnvironmentManager.tsx";
 import { Plot } from "./ScientificPlot/Plot.tsx";
 import { useTranslate } from "../hooks/useTranslate.ts";
 import React from "react";
@@ -285,6 +286,7 @@ export function NotebookInspection({
       </fieldset>
       {rpc && view?.saved && !dirty && editing === undefined && (
         <NotebookBatch
+          projectId={projectId}
           onInsert={(after, widget) => {
             try {
               const bytes = insertParameter(view.book.exportOriginal(), after, widget, crypto.randomUUID());
@@ -414,6 +416,7 @@ export function NotebookInspection({
 }
 
 function NotebookBatch({
+  projectId,
   onPosition,
   onInsert,
   onCapture,
@@ -423,6 +426,7 @@ function NotebookBatch({
   positions,
   current,
 }: {
+  projectId: string | null;
   rpc: Send;
   locale: Locale;
   versionId: string;
@@ -561,6 +565,15 @@ function NotebookBatch({
       </label>
       <p>{t(engine === "lean4" ? "notebook.leanClean" : "notebook.clean")}</p>
       <button onClick={() => refresh(n => n + 1)}>{t("notebook.refresh")}</button>
+      {inventory?.trusted && projectId && (engine === "r" || engine === "julia") && (
+        <NotebookEnvironmentManager
+          key={projectId + engine}
+          projectId={projectId}
+          engine={engine}
+          locale={locale}
+          refresh={() => refresh(n => n + 1)}
+        />
+      )}
       {inventory && !inventory.trusted && <p role="status">{t("notebook.trust")}</p>}
       {profile && (
         <div style={{ overflowWrap: "anywhere" }}>

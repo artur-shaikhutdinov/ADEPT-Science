@@ -2,6 +2,26 @@ import { notebookPlotly } from "./notebook-plotly.ts";
 import { scientificPlotSchema } from "./results.ts";
 import { z } from "zod";
 
+const profileId = z.union([z.uuid(), z.literal("initial")]);
+const checksum = z.string().regex(/^[a-f0-9]{64}$/);
+export const environmentCommand = z.strictObject({
+  engine: z.enum(["r", "julia"]),
+  operationId: z.uuid(),
+  action: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("versions") }),
+    z.strictObject({ kind: z.literal("plan") }),
+    z.strictObject({ kind: z.literal("install"), planDigest: checksum }),
+    z.strictObject({ kind: z.literal("diff"), id: profileId }),
+    z.strictObject({ kind: z.literal("activate"), id: profileId, reviewDigest: checksum }),
+    z.strictObject({ kind: z.literal("cancel") }),
+  ]),
+});
+export type EnvironmentCommand = z.infer<typeof environmentCommand>;
+export type EnvironmentReply =
+  | { kind: "versions"; items: { id: string; active: boolean; version?: string; planDigest?: string }[] }
+  | { kind: "plan"; planDigest: string; platform: string; packages: string[]; bytes?: number; archive?: string }
+  | { kind: "diff"; id: string; reviewDigest: string; added: string[]; removed: string[]; version: string }
+  | { kind: "activated" | "cancelled" };
 const multiline = z.union([z.string(), z.array(z.string())]);
 const metadata = z.record(z.string(), z.unknown());
 const cell = z.object({

@@ -424,6 +424,8 @@ function controls(action, payload) {
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),
+    environmentActive: byId("environment-active")?.textContent,
+    environmentPackages: byId("environment-packages")?.textContent,
     notebookEngine: byId("notebook-engine")?.value,
     notebookRunnable: byId("notebook-run-all")?.matches(":enabled"),
     notebookResult: byId("notebook-result")?.textContent,

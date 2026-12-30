@@ -298,6 +298,13 @@ async function saveComparison(projectId: string, md: string, json: string, token
     throw e;
   }
 }
+ipcMain.handle(
+  "desktop:environment",
+  (event, projectId: string, command: RpcParamsOf<"environment.manage">["command"]) => {
+    assertTrustedSender(event, "environment");
+    return answerOf(() => withLocalHostIpc(client => client.request("environment.manage", { command }, { projectId })));
+  },
+);
 ipcMain.handle("desktop:library", (event, projectId: string, action: string, params: Record<string, unknown>) => {
   assertTrustedSender(event, "library");
   return answerOf(() => callLibrary(projectId, action, params));

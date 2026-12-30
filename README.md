@@ -247,6 +247,8 @@ pnpm package            # Build desktop package via electron-builder
 
 ### Isolated project checks in V-06.4
 
+In Desktop, open a saved notebook in a trusted project, choose R or Julia and expand **Manage environments**. Review the package plan, download and test a separate version, inspect the changes and explicitly switch the host default. Installed versions remain available for rollback. Only local IPC can change the environment.
+
 Review Julia 1.13.3 and the pinned IJulia 1.34.5 dependency trees with `pnpm adept environment plan julia`. Stage the approved distribution with `pnpm adept environment install julia PLAN_SHA256`, inspect `pnpm adept environment diff julia ID` and switch with `pnpm adept environment activate julia ID`. Preparation requires network access. The reference profile uses its own depot and disables package build scripts.
 
 To prepare a local R kernel, review the conda-forge package list from `pnpm adept environment plan r`. Use its digest with `pnpm adept environment install r PLAN_SHA256`. This stages a new profile without changing the active one. Inspect the returned ID with `pnpm adept environment diff r ID`, then run `pnpm adept environment activate r ID` to switch. An existing prefix can also be registered with `pnpm adept notebook register-r PREFIX`.

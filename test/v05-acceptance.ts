@@ -509,6 +509,17 @@ try {
       for (const engine of ["r", "julia"]) {
         await win.run("select", { id: "notebook-engine", value: engine });
         await win.state(s => s.notebookEngine === engine && s.notebookRunnable, "Ready " + engine);
+        await win.run("click", "environment-manager");
+        await win.run("click", "environment-versions");
+        await win.state(
+          s => s.environmentActive?.includes(engine === "r" ? "4.6.2" : "1.13.3"),
+          "Active profile " + engine,
+        );
+        if (engine === "julia") {
+          await win.run("click", "environment-plan");
+          await win.state(s => s.environmentPackages?.includes("IJulia 1.34.5"), "Review Julia without installing");
+        }
+        await win.run("click", "environment-manager");
         await win.run("click", "notebook-run-all");
         const result = await win.state(
           s =>

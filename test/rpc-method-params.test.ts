@@ -812,6 +812,14 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["missing fields", { projectId }, /string|uuid/i],
   ],
+  "environment.manage": ({ projectId }) => [
+    ["missing command", { projectId }, /object/i],
+    [
+      "invalid engine",
+      { projectId, command: { engine: "shell", operationId: projectId, action: { kind: "plan" } } },
+      /invalid/i,
+    ],
+  ],
   "environment.list": onlyProjectRows,
   "notebook.history": onlyProjectRows,
   "notebook.read": ({ projectId }) => [

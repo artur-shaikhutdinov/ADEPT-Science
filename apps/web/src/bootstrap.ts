@@ -1,4 +1,4 @@
-import type { DesktopAnswer } from "../../../packages/contracts/src/browser.ts";
+import type { EnvironmentCommand, EnvironmentReply, DesktopAnswer } from "../../../packages/contracts/src/browser.ts";
 import type {
   HostConfig,
   HostConfigPatch,
@@ -24,6 +24,7 @@ declare global {
       bootstrap: () => Promise<BootstrapConfig>;
       /** Starts a host in place of one that has failed. Use `nextHost()`. */
       nextHost?: (failedHostId: string, byUser: boolean) => Promise<DesktopAnswer<void>>;
+      environment?: (projectId: string, command: EnvironmentCommand) => Promise<DesktopAnswer<EnvironmentReply>>;
       pickProject: () => Promise<string | null>;
       /** Use the functions of `lib/desktopLibrary.ts` for these four, which throw the failure. */
       library?: <A extends LibraryAction>(
