@@ -152,7 +152,7 @@ export async function prepareR(host: string, approved?: string, signal?: AbortSi
     }
     signal?.throwIfAborted();
     return {
-      ...(await registerNative(host, "r", prefix, undefined, undefined, true, plan.planDigest)),
+      ...(await registerNative(host, "r", prefix, undefined, undefined, true, plan.planDigest, signal)),
       planDigest: plan.planDigest,
     };
   } finally {

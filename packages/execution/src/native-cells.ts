@@ -251,7 +251,7 @@ export async function runNativeCells(
   }
 }
 
-async function control(host: string, engine: Engine, source: string, profile: Profile) {
+async function control(host: string, engine: Engine, source: string, profile: Profile, signal?: AbortSignal) {
   await packageInventory(source, engine);
   const { rows } = await runNativeCells(
     host,
@@ -260,7 +260,7 @@ async function control(host: string, engine: Engine, source: string, profile: Pr
     profile,
     await bridge(engine),
     engine === "julia" ? ["string(VERSION)", "x=21", "2x"] : ["as.character(getRversion())", "x <- 21", "2*x"],
-    undefined,
+    signal,
     true,
   );
   const plain = (i: number) =>
@@ -351,7 +351,9 @@ export async function registerNative(
   depot?: string,
   stageOnly = false,
   planDigest?: string,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const target = home(host, engine);
   await fs.mkdir(path.dirname(target), { recursive: true });
   const tmp = await fs.mkdtemp(target + "-");
@@ -361,7 +363,10 @@ export async function registerNative(
       fs.cp(path.resolve(from, name), path.join(source, to), {
         recursive: true,
         verbatimSymlinks: true,
-        filter: async f => !windows || !(await fs.lstat(f)).isSymbolicLink(),
+        filter: async f => {
+          signal?.throwIfAborted();
+          return !windows || !(await fs.lstat(f)).isSymbolicLink();
+        },
       });
     if (engine === "julia") {
       if (!project || !depot) throw Error("Expected Julia root, project and depot");
@@ -374,14 +379,15 @@ export async function registerNative(
     const profile = {
       version: "probe",
       ...(planDigest ? { planDigest: hash.parse(planDigest) } : {}),
-      executableDigest: await fileDigest(path.join(source, executable(engine))),
-      environmentDigest: await stage(source),
+      executableDigest: await fileDigest(path.join(source, executable(engine)), signal),
+      environmentDigest: await stage(source, undefined, signal),
     };
-    const version = await control(host, engine, source, profile);
+    const version = await control(host, engine, source, profile, signal);
     profile.version = version;
     await fs.writeFile(path.join(tmp, "profile.json"), JSON.stringify(profile));
     const id = randomUUID();
     await fs.mkdir(path.join(target, "versions"), { recursive: true });
+    signal?.throwIfAborted();
     await fs.rename(tmp, location(target, id));
     if (stageOnly) return { engine, id, version, staged: true };
     await activate(target, id);

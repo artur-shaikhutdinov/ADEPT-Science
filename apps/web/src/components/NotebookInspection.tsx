@@ -588,7 +588,7 @@ function NotebookBatch({
                 : engine === "r"
                   ? "adept environment plan r\nadept environment install r PLAN_SHA256\nadept environment diff r ID\nadept environment activate r ID"
                   : engine === "julia"
-                    ? "adept notebook register-julia ROOT PROJECT DEPOT"
+                    ? "adept environment plan julia\nadept environment install julia PLAN_SHA256\nadept environment diff julia ID\nadept environment activate julia ID"
                     : "adept lean install"}
             </pre>
           )}

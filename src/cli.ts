@@ -1,3 +1,4 @@
+import { prepareJulia } from "../packages/execution/src/julia-install.ts";
 import { prepareR } from "../packages/execution/src/r-install.ts";
 import { registerNative, nativeDiff, nativeVersions, restoreNative } from "../packages/execution/src/native-cells.ts";
 import { installKernel } from "../packages/execution/src/kernel-install.ts";
@@ -219,8 +220,19 @@ function readOptions(cmd: string, args: string[]): Record<string, unknown> {
 
 async function runCommand(cmd: string, args: string[]) {
   if (cmd === "environment" && (args[1] === "r" || args[1] === "julia")) {
-    if (args[1] === "r" && args[0] === "plan" && args.length === 2) return prepareR(resolveHostDir());
-    if (args[1] === "r" && args[0] === "install" && args.length === 3) return prepareR(resolveHostDir(), args[2]);
+    if ((args[0] === "plan" && args.length === 2) || (args[0] === "install" && args.length === 3)) {
+      const prepare = args[1] === "r" ? prepareR : prepareJulia;
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      process.once("SIGINT", cancel);
+      process.once("SIGTERM", cancel);
+      try {
+        return await prepare(resolveHostDir(), args[2], controller.signal);
+      } finally {
+        process.off("SIGINT", cancel);
+        process.off("SIGTERM", cancel);
+      }
+    }
     if (args[0] === "diff" && args.length === 3) return nativeDiff(resolveHostDir(), args[1], args[2]);
     if (args[0] === "stage" && args.length === (args[1] === "r" ? 3 : 5))
       return registerNative(resolveHostDir(), args[1], args[2], args[3], args[4], true);

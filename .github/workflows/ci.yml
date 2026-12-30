@@ -216,12 +216,6 @@ jobs:
             r-jsonlite
             r-renv=1.3.1
 
-      - name: Install Julia reference toolchain
-        if: steps.changes.outputs.docs_only != 'true'
-        uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9
-        with:
-          version: "1.13.3"
-
       - name: Register isolated Julia and R kernels after sandboxed control calculations
         if: steps.changes.outputs.docs_only != 'true'
         shell: pwsh
@@ -235,16 +229,12 @@ jobs:
           "ADEPT_E2E_KERNELS=$env:ADEPT_HOST_DIR" | Add-Content $env:GITHUB_ENV
           node src/cli.ts notebook register-r $env:ADEPT_R_PREFIX
           if ($LASTEXITCODE) { throw "R registration failed" }
-          $env:JULIA_DEPOT_PATH = Join-Path $env:RUNNER_TEMP 'julia-depot'
-          $env:JULIA_PROJECT = Join-Path $env:RUNNER_TEMP 'julia-project'
-          $env:JULIA_PKG_PRECOMPILE_AUTO = '0'
-          $env:IJULIA_NODEFAULTKERNEL = '1'
-          $env:JUPYTER = ''
-          julia --startup-file=no -e 'using Pkg; Pkg.add(PackageSpec(name="IJulia", version="1.34.5"))'
-          if ($LASTEXITCODE) { throw "IJulia installation failed" }
-          $root = julia --startup-file=no -e 'print(dirname(Sys.BINDIR))'
-          node src/cli.ts notebook register-julia $root $env:JULIA_PROJECT $env:JULIA_DEPOT_PATH
-          if ($LASTEXITCODE) { throw "Julia registration failed" }
+          $plan = node src/cli.ts environment plan julia | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$plan.planDigest) { throw "Julia plan failed" }
+          $staged = node src/cli.ts environment install julia $plan.planDigest | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$staged.staged -or $staged.planDigest -ne $plan.planDigest) { throw "Julia staging failed" }
+          node src/cli.ts environment activate julia $staged.id
+          if ($LASTEXITCODE) { throw "Julia activation failed" }
           "ADEPT_TEST_NATIVE_KERNELS=$env:ADEPT_HOST_DIR" | Add-Content $env:GITHUB_ENV
 
       - name: Verify isolated R source package build

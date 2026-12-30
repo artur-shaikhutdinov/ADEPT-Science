@@ -247,6 +247,8 @@ pnpm package            # Build desktop package via electron-builder
 
 ### Isolated project checks in V-06.4
 
+Review Julia 1.13.3 and the pinned IJulia 1.34.5 dependency trees with `pnpm adept environment plan julia`. Stage the approved distribution with `pnpm adept environment install julia PLAN_SHA256`, inspect `pnpm adept environment diff julia ID` and switch with `pnpm adept environment activate julia ID`. Preparation requires network access. The reference profile uses its own depot and disables package build scripts.
+
 To prepare a local R kernel, review the conda-forge package list from `pnpm adept environment plan r`. Use its digest with `pnpm adept environment install r PLAN_SHA256`. This stages a new profile without changing the active one. Inspect the returned ID with `pnpm adept environment diff r ID`, then run `pnpm adept environment activate r ID` to switch. An existing prefix can also be registered with `pnpm adept notebook register-r PREFIX`.
 
 Run `pnpm adept lean install` to prepare Lean and Lake. Existing Lean installations acquire their Lake digest from the checked release archive. For a local project with an entry point and one imported module, run
