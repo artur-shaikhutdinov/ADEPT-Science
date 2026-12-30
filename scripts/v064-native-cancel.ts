@@ -73,7 +73,7 @@ Sys.sleep(120)`,
         : [
             `
 write("running",string(getpid()))
-run(Cmd([joinpath(Sys.BINDIR,Sys.iswindows() ? "julia.exe" : "julia"),"--startup-file=no","-e","write(\\"child\\",string(getpid()));sleep(120)"]);wait=false)
+run(Cmd([joinpath(ENV["ADEPT_INPUT_DIR"],"bin",Sys.iswindows() ? "julia.exe" : "julia"),"--startup-file=no","-e","write(\\"child\\",string(getpid()));sleep(120)"]);wait=false)
 sleep(120)`,
           ];
   const start = performance.now();
@@ -91,7 +91,7 @@ sleep(120)`,
           controller.signal,
         )
   ).then(
-    () => ({ error: "unexpected success" }),
+    result => ({ error: engine + " exited before cancellation: " + JSON.stringify(result.rows).slice(0, 2000) }),
     e => ({ error: String(e), cancelled: controller.signal.aborted && e === controller.signal.reason }),
   );
   try {
