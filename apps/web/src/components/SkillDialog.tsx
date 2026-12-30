@@ -6,7 +6,7 @@ import type {
   RecordedSkillPin,
   UnitSkillReceipt,
 } from "../../../../packages/contracts/src/browser.ts";
-import { sameRevision } from "../../../../packages/domain/src/skill-selection.ts";
+import { sameRevision, skillPortability } from "../../../../packages/domain/src/skill-selection.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import type { Dispatcher } from "../lib/dispatcher.ts";
@@ -48,6 +48,7 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
       active = false;
     };
   }, [projectId]);
+  const report = skillPortability(catalog?.skills ?? [], pins, rules);
   const ordered = React.useMemo(() => {
     const groups = new Map<string, NonNullable<typeof catalog>["skills"]>();
     for (const s of catalog?.skills ?? []) {
@@ -170,6 +171,32 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
           <Dialog.Title className="acp-modal-title">{t("skills.title")}</Dialog.Title>
           <div className="acp-modal-form" style={{ overflowY: "auto", overflowWrap: "anywhere" }}>
             {failed && <p role="alert">{t("skills.failed")}</p>}
+            {catalog && (
+              <details>
+                <summary>
+                  {t("skills.portability")} · {report.current.length}
+                </summary>
+                <p>{t("skills.transferNote")}</p>
+                {report.current.map(item => (
+                  <div key={item.eventId}>
+                    <strong>
+                      {item.pin.skillId} · {item.pin.version}
+                    </strong>{" "}
+                    · {item.pin.sourceId}
+                    <p>
+                      {t(("skills.transfer." + item.status) as Parameters<typeof translate>[1])}
+                      {item.bytes !== undefined ? " · " + item.bytes + " B" : ""}
+                    </p>
+                  </div>
+                ))}
+                <p>
+                  {t("skills.previousCopies")} · {report.historicalCopies.length}
+                </p>
+                <p>
+                  {t("skills.recordedBytes")} · {report.recordedBytes} B
+                </p>
+              </details>
+            )}
             {catalog?.issues.map(issue => (
               <p key={issue.name}>
                 {issue.name} · {issue.reason}

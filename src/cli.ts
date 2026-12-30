@@ -1,5 +1,6 @@
 import { registerNative, nativeVersions, restoreNative } from "../packages/execution/src/native-cells.ts";
 import { installKernel } from "../packages/execution/src/kernel-install.ts";
+import { skillPortability } from "../packages/domain/src/skill-selection.ts";
 import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
 import { installLean } from "../packages/execution/src/lean-install.ts";
 import { resolveHostDir } from "../packages/contracts/src/host-dir.ts";
@@ -798,6 +799,15 @@ async function runCommand(cmd: string, args: string[]) {
           return await activateGitSkills(resolveHostDir(), projectId, args[2]);
         }
         const [action, root, skillId, version, digest, expected] = args;
+        if (action === "portability" && root && args.length === 2) {
+          const { projectId } = await openProject(client, root);
+          const [catalog, pins, rules] = await Promise.all([
+            client.request("skill.list", {}, { projectId }),
+            client.request("skill.pins", {}, { projectId }),
+            client.request("skill.policies", {}, { projectId }),
+          ]);
+          return { ...skillPortability(catalog.skills, pins, rules), issues: catalog.issues };
+        }
         if ((action === "list" || action === "pins") && root && args.length === 2) {
           const { projectId } = await openProject(client, root);
           return await client.request(action === "list" ? "skill.list" : "skill.pins", {}, { projectId });
@@ -830,7 +840,7 @@ async function runCommand(cmd: string, args: string[]) {
         }
         throw new ServiceError(
           "INVALID_REQUEST",
-          "adept skill list|pins PROJECT, pin PROJECT ID VERSION SHA256 new|PREVIOUS_EVENT_ID [SOURCE_ID], or units PROJECT PIN_EVENT_ID VALUE FROM TO",
+          "adept skill list|pins|portability PROJECT, pin PROJECT ID VERSION SHA256 new|PREVIOUS_EVENT_ID [SOURCE_ID], or units PROJECT PIN_EVENT_ID VALUE FROM TO",
         );
       }
       case "environment": {

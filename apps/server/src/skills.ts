@@ -437,6 +437,31 @@ async function inspectGitTree(folder: string) {
   return catalog.skills;
 }
 
+function gitChanges(before: SkillRevision[], after: SkillRevision[]) {
+  const prior = new Map(before.map(s => [s.skillId, s]));
+  const next = new Map(after.map(s => [s.skillId, s]));
+  return [...new Set([...prior.keys(), ...next.keys()])].sort().flatMap(skillId => {
+    const a = prior.get(skillId),
+      b = next.get(skillId);
+    if (a?.digest === b?.digest) return [];
+    const oldFiles = new Map(a?.files.map(f => [f.path, f.digest]));
+    const files = new Map(b?.files.map(f => [f.path, f.digest]));
+    const permissions = new Set(b?.manifest.permissions);
+    const oldPermissions = new Set(a?.manifest.permissions);
+    return [
+      {
+        skillId,
+        change: a ? (b ? "modified" : "removed") : "added",
+        addedPermissions: [...permissions].filter(p => !oldPermissions.has(p)),
+        removedPermissions: [...oldPermissions].filter(p => !permissions.has(p)),
+        addedFiles: [...files.keys()].filter(f => !oldFiles.has(f)),
+        modifiedFiles: [...files.keys()].filter(f => oldFiles.has(f) && oldFiles.get(f) !== files.get(f)),
+        removedFiles: [...oldFiles.keys()].filter(f => !files.has(f)),
+      },
+    ];
+  });
+}
+
 // The remote never enters the journal, the renderer, or the activation receipt.
 // Old commits stay addressable after an update. Activation does not change any pin.
 export async function previewGitSkills(
@@ -458,6 +483,7 @@ export async function previewGitSkills(
     const refs = await gitRefs(root);
     const previous = refs.find(r => r.id === id);
     const before = previous ? await inspectGitTree(path.join(root, previous.commit)) : [];
+    if (previous && digest(canonical(before)) !== previous.tree) throw Error("Active Git cache changed");
     const folder = path.join(root, commit);
     try {
       await rename(output, folder);
@@ -468,7 +494,7 @@ export async function previewGitSkills(
     const record = { next, base: digest(canonical(refs)) };
     const reviewDigest = digest(canonical(record));
     replaceFile(path.join(root, reviewDigest + ".json"), canonical(record), 0o600);
-    return { reviewDigest, next, previous, before, skills };
+    return { reviewDigest, next, previous, before, skills, changes: gitChanges(before, skills) };
   } finally {
     await rm(stage, { recursive: true, force: true, maxRetries: 4 });
   }
@@ -485,8 +511,11 @@ export async function activateGitSkills(hostDir: string, projectId: string, revi
     const refs = await gitRefs(root);
     if (digest(canonical(await inspectGitTree(path.join(root, next.commit)))) !== next.tree)
       throw Error("Git cache changed");
-    if (refs.some(r => canonical(r) === canonical(next))) return next;
+    const active = refs.find(r => r.id === next.id);
+    if (active && canonical(active) === canonical(next)) return next;
     if (digest(canonical(refs)) !== base) throw Error("Library changed since preview");
+    if (active && digest(canonical(await inspectGitTree(path.join(root, active.commit)))) !== active.tree)
+      throw Error("Active Git cache changed");
     const updated = refsSchema.parse([next, ...refs.filter(r => r.id !== next.id || r.commit !== next.commit)]);
     replaceFile(path.join(root, "active.json"), canonical(updated), 0o600);
     return next;

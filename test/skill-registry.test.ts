@@ -7,7 +7,7 @@ import { listProjectSkills, pinProjectSkill } from "../apps/server/src/skills.ts
 import { Project } from "../packages/storage/src/index.ts";
 import { currentSkillPins } from "../packages/domain/src/skill-selection.ts";
 import { rpcHost } from "./rpc-fixture.ts";
-import { selectSkill, allowSkillCopy } from "../packages/domain/src/skill-selection.ts";
+import { skillPortability, selectSkill, allowSkillCopy } from "../packages/domain/src/skill-selection.ts";
 
 test("pinning is conditional, idempotent and recoverable without the library or index", async t => {
   const { root, create } = example(t);
@@ -304,7 +304,18 @@ test("distribution requires library permission, an exact pin and project policy,
     const restored = new Project(dest);
     try {
       assert.ok(restored.verify().ok);
-      assert.deepEqual(currentSkillPolicies(restored.events).copies, [receipt]);
+      const rules = currentSkillPolicies(restored.events);
+      assert.deepEqual(rules.copies, [receipt]);
+      const pins = [...currentSkillPins(restored.events).values()];
+      const report = skillPortability([], pins, rules);
+      assert.equal(report.current[0].status, "archived");
+      assert.equal(report.current[0].sourceAvailable, false);
+      assert.equal(report.recordedBytes, receipt.bytes);
+      assert.deepEqual(report.historicalCopies, []);
+      const changed = skillPortability([], [{ ...pins[0], eventId: "replacement" }], rules);
+      assert.equal(changed.current[0].status, "missing");
+      assert.deepEqual(changed.historicalCopies, [receipt]);
+      assert.equal(changed.recordedBytes, receipt.bytes);
       assert.equal(restored.bytes(files.find(f => f.path === "SKILL.md")!.digest).toString(), "instructions");
       assert.deepEqual((await listProjectSkills(dest)).skills, []);
     } finally {
@@ -363,9 +374,23 @@ test("Git skill preview is inert, commit-specific and cannot displace a reviewed
     const pin = { sourceId, skillId, version, digest };
     await pinProjectSkill(p, root, "pin", { pin, expectedEventId: null }, hostDir);
     fs.writeFileSync(path.join(folder, "SKILL.md"), "next");
+    const manifest = path.join(folder, "manifest.json");
+    const data = JSON.parse(fs.readFileSync(manifest, "utf8"));
+    fs.writeFileSync(manifest, JSON.stringify({ ...data, permissions: ["run-r"] }));
     const next = commit();
     const second = await previewGitSkills(hostDir, projectId, "lab", repo);
     assert.equal(second.previous?.commit, head);
+    assert.deepEqual(second.changes, [
+      {
+        skillId: "units",
+        change: "modified",
+        addedPermissions: ["run-r"],
+        removedPermissions: ["read-inputs"],
+        addedFiles: [],
+        modifiedFiles: ["SKILL.md", "manifest.json"],
+        removedFiles: [],
+      },
+    ]);
     assert.notEqual(second.before[0].digest, second.skills[0].digest);
     assert.equal((await catalog()).length, 1);
     await activateGitSkills(hostDir, projectId, second.reviewDigest);
@@ -374,6 +399,11 @@ test("Git skill preview is inert, commit-specific and cannot displace a reviewed
       ["git:lab@" + next, sourceId],
     );
     assert.deepEqual(currentSkillPins(p.events).get("units")?.pin, pin);
+    await assert.rejects(activateGitSkills(hostDir, projectId, first.reviewDigest), /changed since preview/);
+    git("checkout", "--detach", head);
+    const rollback = await previewGitSkills(hostDir, projectId, "lab", repo);
+    await activateGitSkills(hostDir, projectId, rollback.reviewDigest);
+    assert.equal((await catalog())[0].sourceId, sourceId);
     fs.writeFileSync(path.join(folder, "manifest.json"), "{}");
     commit();
     await assert.rejects(previewGitSkills(hostDir, projectId, "lab", repo), /Invalid Git/);

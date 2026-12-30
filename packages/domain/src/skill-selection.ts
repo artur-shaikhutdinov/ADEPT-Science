@@ -94,3 +94,37 @@ export function copyReceipt(e: EventRecord): SkillCopyReceipt {
   const { pinEventId, files } = skillCopyEventSchema.parse(e.data);
   return { pinEventId, eventId: e.eventId, fileCount: files.length, bytes: files.reduce((sum, f) => sum + f.size, 0) };
 }
+
+// A portable snapshot preserves evidence. It confers no authority to execute the copied files.
+export function skillPortability(
+  catalog: readonly SkillRevision[],
+  pins: readonly RecordedSkillPin[],
+  rules: SkillPolicies,
+) {
+  const current = pins.map(({ eventId, pin }) => {
+    const revision = catalog.find(s => sameRevision(s, pin));
+    const copy = rules.copies.find(c => c.pinEventId === eventId);
+    const policy = rules.policies.find(p => p.skillId === pin.skillId);
+    const status = copy
+      ? "archived"
+      : !revision
+        ? "missing"
+        : pin.sourceId === "builtin"
+          ? "bundled"
+          : revision.libraryAllowsCopy === false || revision.manifest.distribution !== "copy-permitted"
+            ? "restricted"
+            : !policy?.allowCopy
+              ? "reference"
+              : "needsConsent";
+    return {
+      pin,
+      eventId,
+      status,
+      sourceAvailable: !!revision,
+      fileCount: copy?.fileCount ?? revision?.files.length,
+      bytes: copy?.bytes ?? revision?.files.reduce((n, f) => n + f.size, 0),
+    };
+  });
+  const historicalCopies = rules.copies.filter(c => !pins.some(p => p.eventId === c.pinEventId));
+  return { current, historicalCopies, recordedBytes: rules.copies.reduce((n, c) => n + c.bytes, 0) };
+}
