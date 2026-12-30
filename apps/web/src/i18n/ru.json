@@ -199,6 +199,8 @@
   "inspector.objRejected": "Отклонено",
   "inspector.notebookEmpty": "Трассы блокнота нет",
   "notebook.title": "Блокнот",
+  "notebook.propose": "Передать вывод на научную проверку",
+  "notebook.proposed": "Результат передан на проверку",
   "notebook.capture": "Сохранить копию с выводом только этого запуска",
   "notebook.refresh": "Обновить окружения",
   "notebook.trust": "Запуск доступен только в доверенном проекте.",

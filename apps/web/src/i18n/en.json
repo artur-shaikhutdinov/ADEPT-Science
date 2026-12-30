@@ -199,6 +199,8 @@
   "inspector.objRejected": "Rejected",
   "inspector.notebookEmpty": "No notebook trace",
   "notebook.title": "Notebook",
+  "notebook.propose": "Submit outputs for scientific review",
+  "notebook.proposed": "Result submitted for review",
   "notebook.capture": "Save a copy with only this run’s outputs",
   "notebook.refresh": "Refresh environments",
   "notebook.trust": "Execution requires a trusted project.",

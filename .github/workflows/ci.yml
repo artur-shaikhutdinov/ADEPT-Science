@@ -28,7 +28,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 25 }}
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 25 || 40 }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       # Chromium's own log (IndexedDB, GPU, sandbox) in the Electron suites' output, for failures like FUN-01 (#57).

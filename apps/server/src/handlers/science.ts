@@ -1,3 +1,4 @@
+import { verifyNotebook } from "../notebook-result.ts";
 import { checkProof, latestProof } from "../lean.ts";
 // The science worker and the oscillator runs that it computes: `science.*`, and `project.rerunVerify`, which runs a result
 // again. Not here: `science.calibration.run` (data.ts).
@@ -25,7 +26,7 @@ import { rerunCalibration } from "../data.ts";
 import type { ProjectHost, RpcHandlers } from "./shared.ts";
 
 /** The whole worker client: `runOscillatorWorkflow` takes nothing less. */
-export type ScienceHost = ProjectHost<"project"> & { science: ScienceWorkerClient; hostDir?: string };
+export type ScienceHost = ProjectHost<"project" | "trusted"> & { science: ScienceWorkerClient; hostDir?: string };
 
 const isOscillatorSeries = (id: string): id is "x" | "reference" | "residual" =>
   id === "x" || id === "reference" || id === "residual";
@@ -414,6 +415,10 @@ export function scienceHandlers(host: ScienceHost) {
       "science.metrology.auditUnits": p => host.science.auditUnits(p),
       "project.rerunVerify": async ({ projectId, requestId, attemptId }) => {
         const rt = host.requireProject(projectId);
+        if (rt.project.results.get(attemptId)?.execution?.engineId === "adept.notebook") {
+          if (!rt.trusted || !host.hostDir) throw new ServiceError("UNAUTHORIZED", "Trusted project required");
+          return verifyNotebook(rt.project, host.hostDir, attemptId, requestId || randomUUID());
+        }
         if (rt.project.results.get(attemptId)?.execution?.engineId === "adept.science.calibration")
           return rerunCalibration(rt.project, attemptId, requestId || randomUUID());
         return await rerunVerifyAttempt(rt.project, attemptId, requestId);

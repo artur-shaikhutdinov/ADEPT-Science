@@ -435,6 +435,7 @@ function NotebookBatch({
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
   const [inventory, inventoryOf] = React.useState<{ trusted: boolean; profiles: NotebookEnvironment[] }>();
   const [generation, refresh] = React.useState(0);
+  const [candidate, setCandidate] = React.useState<string>();
   const [snapshot, setSnapshot] = React.useState("");
   const [captured, setCaptured] = React.useState<NotebookVersion>();
   const [engine, setEngine] = React.useState<NotebookEnvironment["engine"]>("python");
@@ -659,6 +660,36 @@ function NotebookBatch({
       {result?.runId === selected && result?.snapshotCheck && (
         <>
           <p role="status">{t(`notebook.${result.snapshotCheck}`)}</p>
+          {result.snapshotCheck === "sameOutputs" &&
+            result.profileDigest &&
+            (candidate === "NB-" + result.runId ? (
+              <p role="status">
+                {t("notebook.proposed")} · {candidate}
+              </p>
+            ) : (
+              <button
+                data-testid="notebook-propose"
+                disabled={busy || !inventory?.trusted}
+                onClick={async () => {
+                  wait(true);
+                  fail(false);
+                  try {
+                    const proposal = await rpc("notebook.propose", {
+                      versionId,
+                      runId: result.runId,
+                      requestId: crypto.randomUUID(),
+                    });
+                    setCandidate(proposal.attemptId);
+                  } catch {
+                    fail(true);
+                  } finally {
+                    wait(false);
+                  }
+                }}
+              >
+                {t("notebook.propose")}
+              </button>
+            ))}
           {result.snapshotDifferences?.map(({ position, field, before, after }) => (
             <div key={position + field}>
               <button disabled={!positions.includes(position)} onClick={() => onPosition(position)}>

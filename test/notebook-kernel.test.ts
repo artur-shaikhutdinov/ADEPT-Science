@@ -1,3 +1,5 @@
+import { paperRpc } from "../apps/server/src/paper.ts";
+import { proposeNotebook, verifyNotebook } from "../apps/server/src/notebook-result.ts";
 import { checkedRows } from "../packages/execution/src/python-cells.ts";
 import {
   packageInventory,
@@ -124,11 +126,52 @@ test(
     const copy = captureRun(project, v.eventId, replay.runId, "named", "Slider 9");
     assert.equal(copy.name, "Slider 9.ipynb");
     assert.throws(() => captureRun(project, v.eventId, replay.runId, "named", "Other"), /Different notebook/);
-    const all = { versionId: copy.eventId, positions: [0, 1, 2, 3] };
+    const all = { profileDigest: env.profileDigest, versionId: copy.eventId, positions: [0, 1, 2, 3] };
     const rerun = startBatch(project, installed, "reproduce", all);
     while (kernelBusy(project)) await new Promise(r => setTimeout(r, 50));
     const checked = notebookRun(project, copy.eventId, rerun.runId);
     assert.equal(checked.snapshotCheck, "sameOutputs");
+    assert.throws(() => proposeNotebook(project, v.eventId, replay.runId, "bad-result"), /pinned/);
+    const proposed = proposeNotebook(project, copy.eventId, rerun.runId, "result");
+    assert.deepEqual(proposeNotebook(project, copy.eventId, rerun.runId, "result"), proposed);
+    assert.equal(project.results.get(proposed.attemptId)?.execution?.engineId, "adept.notebook");
+    assert.ok(project.verify().ok);
+    const verified = await verifyNotebook(project, installed, proposed.attemptId, "verify-result");
+    assert.equal(verified.passed, true);
+    assert.deepEqual(await verifyNotebook(project, installed, proposed.attemptId, "verify-result"), verified);
+    const { bindingId, attemptId } = proposed;
+    assert.equal(project.bindings.get(bindingId)?.accepted, null);
+    project.commit({
+      type: "Accepted",
+      requestId: "review-notebook",
+      data: {
+        attempt: attemptId,
+        bindingId,
+        expectedAccepted: null,
+        expectedTarget: project.bindings.get(bindingId)!.target,
+      },
+    });
+    const doc = { manuscriptId: "notebook-paper" };
+    paperRpc(
+      project,
+      "manuscript.document.create",
+      { ...doc, document: { title: "Experiment", text: "Reproduced outputs " }, expectedRevision: 0 },
+      "new-paper",
+    );
+    const { revision, baseDigest } = paperRpc(project, "manuscript.document.get", doc);
+    paperRpc(
+      project,
+      "manuscript.bind",
+      {
+        ...doc,
+        expectedRevision: revision,
+        baseDigest,
+        binding: { key: "experiment", attemptId, artifactId: "outputs" },
+      },
+      "bind-replay",
+    );
+    const paper = paperRpc(project, "manuscript.document.get", doc);
+    assert.match(JSON.stringify(paper), new RegExp(attemptId));
     const runData = JSON.parse(project.bytes(checked.reportDigest!).toString());
     const copiedCells = inspectNotebook(project.bytes(copy.digest)).cells;
     assert.equal(

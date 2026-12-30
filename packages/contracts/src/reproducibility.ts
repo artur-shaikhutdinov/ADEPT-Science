@@ -11,6 +11,7 @@ export type StatisticalEquivalenceMethod = (typeof SUPPORTED_STATISTICAL_METHODS
 export const MAX_STATISTICAL_RERUN_RUNS = 200;
 
 export const SUPPORTED_EXECUTION_ENGINES = [
+  "adept.notebook",
   "adept.script.python",
   "adept.script.node",
   "adept.science.oscillator",

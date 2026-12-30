@@ -133,6 +133,10 @@ export function notebookRun(p: Project, versionId: string, runId: string) {
   }
   return run;
 }
+export async function waitForBatch(p: Project, runId: string) {
+  const active = runs.get(p);
+  if (active?.runId === runId) await active.finished;
+}
 export function cancelKernel(p: Project, runId: string) {
   const job = runs.get(p);
   if (!job || job.runId !== runId) return false;

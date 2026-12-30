@@ -255,6 +255,8 @@ pnpm adept lean lake /path/to/project Check.lean lakefile.toml Model.lean
 
 List each required module explicitly with a relative path. The command stages the selected sources in a fresh sandbox with no network or existing `.lake` cache. The report includes the tool and source hashes, compiler diagnostics and elapsed time. A successful build alone does not certify a theorem.
 
+After capturing a notebook run, execute every code cell of the saved copy in a clean kernel. When outputs and widget settings match exactly, submit the replay from the notebook panel or with `pnpm adept notebook propose PROJECT VERSION_ID RUN_ID`. The resulting V2 artifact contains the recorded outputs. A separate author decision is required before using it as an accepted manuscript source.
+
 ### CLI Inspection & Harness Probing
 
 ```sh

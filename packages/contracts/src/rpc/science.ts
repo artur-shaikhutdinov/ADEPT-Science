@@ -270,6 +270,9 @@ export const scienceMethods = {
     errors: [
       "PROJECT_NOT_OPEN",
       "ATTEMPT_NOT_FOUND",
+      "UNAUTHORIZED",
+      "CONFIG_CONFLICT",
+      "INVALID_REQUEST",
       "REPRODUCIBILITY_FAILED",
       "REQUEST_ID_REUSED",
       "EXTERNAL_DATA_MISSING",

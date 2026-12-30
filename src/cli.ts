@@ -872,7 +872,7 @@ async function runCommand(cmd: string, args: string[]) {
         if (!root)
           throw new ServiceError(
             "INVALID_REQUEST",
-            "adept notebook import|export|history|run|runs|result|capture|cancel PROJECT ...",
+            "adept notebook import|export|history|run|runs|result|capture|propose|cancel PROJECT ...",
           );
         const { projectId } = await openProject(client, root);
         if (action === "history" && !versionId) return await client.request("notebook.history", { projectId });
@@ -880,6 +880,13 @@ async function runCommand(cmd: string, args: string[]) {
           return await client.request("notebook.cancel", { projectId, runId: versionId });
         if (action === "runs" && versionId && !option)
           return await client.request("notebook.runs", { projectId, versionId });
+        if (action === "propose" && versionId && option && !rest.length)
+          return await client.request("notebook.propose", {
+            projectId,
+            versionId,
+            runId: option,
+            requestId: randomUUID(),
+          });
         if (action === "capture" && versionId && option && rest.length <= 1)
           return await client.request("notebook.capture", {
             name: rest[0],

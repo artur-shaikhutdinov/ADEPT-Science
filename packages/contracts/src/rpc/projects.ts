@@ -210,6 +210,10 @@ export const projectsMethods = {
     params: z.strictObject({ projectId, versionId: z.uuid(), runId: z.uuid() }),
     errors: ["PROJECT_NOT_OPEN", "INVALID_REQUEST"],
   }),
+  "notebook.propose": returns<{ attemptId: string; bindingId: string }>()({
+    params: z.strictObject({ projectId, versionId: z.uuid(), runId: z.uuid(), requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "INVALID_REQUEST", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
   "notebook.capture": returns<NotebookVersion>()({
     params: z.strictObject({
       projectId,

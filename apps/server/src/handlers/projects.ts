@@ -2,6 +2,7 @@
 // `host.projects.*`, `host.inbox.*`, `project.*`, `journal.*`. The host keeps what they work on: it opens and closes the
 // projects and sends the inbox to its subscribers. Not here: `project.demo` (samples.ts), `project.evidence` (graph.ts)
 // and `project.rerunVerify` (science.ts).
+import { proposeNotebook } from "../notebook-result.ts";
 import { environments, notebookRun, notebookRuns, cancelKernel, startBatch, captureRun } from "../kernel.ts";
 import * as books from "../notebooks.ts";
 import { randomUUID } from "node:crypto";
@@ -128,6 +129,11 @@ export function projectsHandlers(host: ProjectsHost) {
       "notebook.runs": ({ projectId, versionId }) => notebookRuns(host.requireProject(projectId).project, versionId),
       "notebook.result": ({ projectId, versionId, runId }) =>
         notebookRun(host.requireProject(projectId).project, versionId, runId),
+      "notebook.propose": ({ projectId, versionId, runId, requestId }) => {
+        const rt = host.requireProject(projectId);
+        if (!rt.trusted) throw new ServiceError("UNAUTHORIZED", "Trusted project required");
+        return proposeNotebook(rt.project, versionId, runId, requestId);
+      },
       "notebook.capture": ({ projectId, versionId, runId, requestId, name }) =>
         captureRun(host.requireProject(projectId).project, versionId, runId, requestId, name),
       "notebook.cancel": ({ projectId, runId }) => cancelKernel(host.requireProject(projectId).project, runId),
