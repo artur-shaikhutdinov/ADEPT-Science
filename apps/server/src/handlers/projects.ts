@@ -150,8 +150,8 @@ export function projectsHandlers(host: ProjectsHost) {
         if (!rt.trusted) throw new ServiceError("UNAUTHORIZED", "Trusted project required");
         return proposeNotebook(rt.project, versionId, runId, requestId, replaces);
       },
-      "notebook.capture": ({ projectId, versionId, runId, requestId, name }) =>
-        captureRun(host.requireProject(projectId).project, versionId, runId, requestId, name),
+      "notebook.capture": ({ projectId, versionId, runId, requestId, name, parameter }) =>
+        captureRun(host.requireProject(projectId).project, versionId, runId, requestId, name, parameter),
       "notebook.cancel": ({ projectId, runId }) => cancelKernel(host.requireProject(projectId).project, runId),
       "notebook.history": ({ projectId }) => books.history(host.requireProject(projectId).project),
       "notebook.upload": ({ projectId, uploadId, offset, base64 }) =>

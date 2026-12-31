@@ -88,7 +88,10 @@ test(
       digest: digest(bytes),
       previous: null,
     });
-    const batch = { versionId, positions: [0, 1, 2] };
+    const batch: { versionId: string; positions: number[]; profileDigest?: string } = {
+      versionId,
+      positions: [0, 1, 2],
+    };
     assert.throws(() => startBatch(project, dir, "missing", batch), /ipykernel/);
     const installed = process.env.ADEPT_TEST_IPYKERNEL!;
     const wait = async (runId: string) => {
@@ -102,6 +105,7 @@ test(
       () => startBatch(project, installed, "bad-pin", { ...batch, profileDigest: "0".repeat(64) }),
       /profile changed/,
     );
+    batch.profileDigest = env.profileDigest;
     const first = startBatch(project, installed, "one", batch);
     assert.equal(startBatch(project, installed, "one", batch).runId, first.runId);
     assert.throws(() => startBatch(project, installed, "two", batch), /active/);
@@ -111,6 +115,28 @@ test(
     assert.equal(done.controls?.[0].widget.variable, "slider");
     const original = done.controls![0].widget;
     assert.ok(original.kind === "IntSlider");
+    const parameter = { position: 0, widget: { ...original, value: 9 } };
+    const fork = captureRun(project, versionId, first.runId, "fork", "Nine", parameter);
+    assert.deepEqual(captureRun(project, versionId, first.runId, "fork", "Nine", parameter), fork);
+    assert.throws(
+      () =>
+        captureRun(project, versionId, first.runId, "fork", "Nine", {
+          ...parameter,
+          widget: { ...original, value: 4 },
+        }),
+      /Different notebook/,
+    );
+    assert.throws(
+      () => captureRun(project, versionId, first.runId, "wrong", "Nine", { ...parameter, position: 1 }),
+      /Expected a named/,
+    );
+    assert.throws(
+      () => startBatch(project, installed, "changed-profile", { versionId: fork.eventId, positions: [0] }),
+      /original Python profile/,
+    );
+    assert.equal(fork.parameterOrigin?.runId, first.runId);
+    assert.equal(inspectNotebook(project.bytes(fork.digest)).cells[1].source, "slider.value = 9");
+    assert.deepEqual(project.bytes(digest(bytes)), bytes);
     const portable = Buffer.from(JSON.stringify({ ...JSON.parse(bytes.toString()), cells: cells.slice(0, 3) }));
     const snap = insertParameter(portable, 0, { ...original, value: 9 }, "new-parameter");
     upload(project, "snap", 0, Buffer.from(snap).toString("base64"));

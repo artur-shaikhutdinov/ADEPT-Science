@@ -1,5 +1,11 @@
 import { environmentCommand, type EnvironmentReply } from "../notebook.ts";
-import { snapshotName, batchSchema, type NotebookEnvironment, type NotebookRun } from "../notebook.ts";
+import {
+  parameterSetting,
+  snapshotName,
+  batchSchema,
+  type NotebookEnvironment,
+  type NotebookRun,
+} from "../notebook.ts";
 import { notebookChunk, notebookLimit, notebookSaveSchema, type NotebookVersion } from "../notebook.ts";
 import { z } from "zod";
 import {
@@ -240,6 +246,7 @@ export const projectsMethods = {
       runId: z.uuid(),
       requestId: z.uuid(),
       name: snapshotName.optional(),
+      parameter: parameterSetting.optional(),
     }),
     errors: ["PROJECT_NOT_OPEN", "INVALID_REQUEST", "REQUEST_ID_REUSED"],
   }),

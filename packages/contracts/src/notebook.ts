@@ -111,9 +111,38 @@ export const snapshotName = z
   .min(1)
   .max(120)
   .regex(/^[^\\/:\x00-\x1f]+$/);
+// Only named controls with a portable, literal Python value can become
+// parameter cells. Kernel-supplied strings are never interpolated as code.
+const controlBase = z.strictObject({
+  variable: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/),
+  description: z.string().max(128),
+});
+export const widgetControl = z
+  .discriminatedUnion("kind", [
+    controlBase.extend({ kind: z.literal("Checkbox"), value: z.boolean() }),
+    controlBase.extend({
+      kind: z.enum(["IntSlider", "FloatSlider"]),
+      min: z.number(),
+      max: z.number(),
+      step: z.number().positive(),
+      value: z.number(),
+    }),
+  ])
+  .refine(
+    w =>
+      w.kind === "Checkbox" ||
+      (w.min <= w.value &&
+        w.value <= w.max &&
+        (w.kind === "FloatSlider" || [w.min, w.max, w.value, w.step].every(Number.isSafeInteger))),
+  );
+export type WidgetControl = z.infer<typeof widgetControl>;
+export const parameterSetting = z.strictObject({ position: z.number().int().nonnegative(), widget: widgetControl });
 export const notebookVersionSchema = z.strictObject({
   capturedRunId: z.uuid().optional(),
   snapshotName: snapshotName.optional(),
+  parameterOrigin: parameterSetting
+    .extend({ runId: z.uuid(), profileDigest: z.string().regex(/^[a-f0-9]{64}$/) })
+    .optional(),
   notebookId: z.uuid(),
   name: z
     .string()
@@ -174,31 +203,6 @@ export function editNotebook(
   return result;
 }
 
-// Only named controls with a portable, literal Python value can become
-// parameter cells. Kernel-supplied strings are never interpolated as code.
-const controlBase = z.strictObject({
-  variable: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/),
-  description: z.string().max(128),
-});
-export const widgetControl = z
-  .discriminatedUnion("kind", [
-    controlBase.extend({ kind: z.literal("Checkbox"), value: z.boolean() }),
-    controlBase.extend({
-      kind: z.enum(["IntSlider", "FloatSlider"]),
-      min: z.number(),
-      max: z.number(),
-      step: z.number().positive(),
-      value: z.number(),
-    }),
-  ])
-  .refine(
-    w =>
-      w.kind === "Checkbox" ||
-      (w.min <= w.value &&
-        w.value <= w.max &&
-        (w.kind === "FloatSlider" || [w.min, w.max, w.value, w.step].every(Number.isSafeInteger))),
-  );
-export type WidgetControl = z.infer<typeof widgetControl>;
 export function parameterSource(control: WidgetControl) {
   const w = widgetControl.parse(control);
   return w.variable + ".value = " + (typeof w.value === "boolean" ? (w.value ? "True" : "False") : String(w.value));

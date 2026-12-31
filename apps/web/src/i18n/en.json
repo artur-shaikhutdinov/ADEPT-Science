@@ -240,6 +240,8 @@
   "notebook.installPlan": "Installation plan SHA-256",
   "notebook.profile": "Environment and dependencies",
   "notebook.parameterHint": "Preview only. Inserting clears outputs in the draft. Save and run all cells to invoke callbacks in a fresh kernel.",
+  "notebook.parameterCopy": "Save parameter in a separate notebook",
+  "notebook.parameterReplay": "Open this copy and run all cells in the original environment to obtain fresh results.",
   "notebook.addParameter": "Insert parameter after cell",
   "notebook.plotly": "Plotly · numeric preview in ADEPT. Units are unspecified. Original styling is retained in the file.",
   "notebook.snapshotName": "Snapshot name (optional)",

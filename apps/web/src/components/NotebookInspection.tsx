@@ -915,6 +915,33 @@ function NotebookBatch({
             widget={widget}
             position={position}
             apply={onInsert}
+            saveCopy={
+              !result.live &&
+              result.outcome === "completed" &&
+              result.profileDigest &&
+              (result.engine ?? "python") === "python"
+                ? async (name, control) => {
+                    wait(true);
+                    fail(false);
+                    try {
+                      const saved = await rpc("notebook.capture", {
+                        versionId,
+                        runId: result.runId,
+                        name,
+                        parameter: { position, widget: control },
+                        requestId: crypto.randomUUID(),
+                      });
+                      onCapture(saved);
+                      return saved.name;
+                    } catch {
+                      fail(true);
+                    } finally {
+                      wait(false);
+                    }
+                  }
+                : undefined
+            }
+            busy={busy}
             update={
               session?.lastRun === selected && engine === "python" && !running && !busy && inventory?.trusted
                 ? control => void run([position], true, control)
@@ -935,6 +962,8 @@ function NotebookBatch({
 }
 
 function Parameter({
+  saveCopy,
+  busy,
   update,
   widget,
   locale,
@@ -944,11 +973,15 @@ function Parameter({
   widget: WidgetControl;
   locale: Locale;
   position: number;
+  saveCopy?: (name: string, control: WidgetControl) => Promise<string | undefined>;
+  busy: boolean;
   update?: (control: WidgetControl) => void;
   apply: (position: number, w: WidgetControl) => void;
 }) {
   const t = useTranslate(locale);
   const [setting, set] = React.useState(widget);
+  const [label, rename] = React.useState("");
+  const [saved, record] = React.useState<string>();
   return (
     <fieldset style={{ minWidth: 0 }}>
       <legend>
@@ -971,6 +1004,25 @@ function Parameter({
       </label>
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{parameterSource(setting)}</pre>
       {update && <button onClick={() => update(setting)}>{t("notebook.applyLive")}</button>}
+      {saveCopy && (
+        <div>
+          <input
+            aria-label={t("notebook.snapshotName")}
+            placeholder={t("notebook.snapshotName")}
+            value={label}
+            maxLength={120}
+            onChange={e => rename(e.target.value)}
+          />
+          <button disabled={busy || !label.trim()} onClick={async () => record(await saveCopy(label.trim(), setting))}>
+            {t("notebook.parameterCopy")}
+          </button>
+          {saved && (
+            <p role="status">
+              {saved} · {t("notebook.parameterReplay")}
+            </p>
+          )}
+        </div>
+      )}
       <p>{t("notebook.parameterHint")}</p>
       <button onClick={() => apply(position, setting)}>
         {t("notebook.addParameter")} {position + 1}

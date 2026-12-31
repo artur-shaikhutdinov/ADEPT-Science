@@ -19,6 +19,8 @@ import {
   type NotebookBatch,
   snapshotCheck,
   snapshotDifferences,
+  insertParameter,
+  type WidgetControl,
   widgetControl,
   parameterSource,
   type NotebookRun,
@@ -64,7 +66,14 @@ export function notebookRuns(p: Project, versionId: string): NotebookRun[] {
   return [...results.values()].reverse();
 }
 // Materialize one run only. Preserve imported code and metadata in the original revision.
-export function captureRun(p: Project, versionId: string, runId: string, requestId: string, name?: string) {
+export function captureRun(
+  p: Project,
+  versionId: string,
+  runId: string,
+  requestId: string,
+  name?: string,
+  parameter?: { position: number; widget: WidgetControl },
+) {
   p.assertHealthy();
   const run = notebookRuns(p, versionId).find(r => r.runId === runId);
   const versions = history(p);
@@ -74,12 +83,51 @@ export function captureRun(p: Project, versionId: string, runId: string, request
   const previous = p.events.find(e => e.requestId === requestId);
   if (previous) {
     const saved = versions.find(v => v.eventId === previous.eventId);
-    if (saved?.capturedRunId !== runId || saved.snapshotName !== name)
+    const origin = saved?.parameterOrigin;
+    if (
+      !saved ||
+      saved.snapshotName !== name ||
+      (parameter
+        ? !origin ||
+          origin.runId !== runId ||
+          origin.position !== parameter.position ||
+          canonical(origin.widget) !== canonical(parameter.widget)
+        : saved.capturedRunId !== runId)
+    )
       throw new ServiceError("REQUEST_ID_REUSED", "Different notebook capture");
     return saved;
   }
   if (p.objectByteLength(run.reportDigest) > 8388608 || p.objectByteLength(version.digest) !== version.size)
     throw new ServiceError("INVALID_REQUEST", "Invalid notebook size");
+  if (parameter) {
+    const { position, widget } = parameter;
+    const recorded = notebookRun(p, versionId, runId).controls?.find(
+      c => c.position === position && c.widget.variable === widget.variable,
+    );
+    if (
+      !name ||
+      !run.profileDigest ||
+      (run.engine ?? "python") !== "python" ||
+      run.outcome !== "completed" ||
+      !recorded ||
+      canonical({ ...recorded.widget, value: widget.value }) !== canonical(widget)
+    )
+      throw new ServiceError("INVALID_REQUEST", "Expected a named parameter from a completed pinned Python run");
+    const bytes = Buffer.from(insertParameter(p.bytes(version.digest), position, widget, randomUUID()));
+    const data = notebookVersionSchema.parse({
+      notebookId: randomUUID(),
+      name: name + ".ipynb",
+      snapshotName: name,
+      parameterOrigin: { position, widget, runId, profileDigest: run.profileDigest },
+      revision: 1,
+      previous: null,
+      digest: digest(bytes),
+      size: bytes.length,
+      cells: inspectNotebook(bytes).cells.length,
+    });
+    p.put(bytes);
+    return { ...data, eventId: p.commit({ type: "NotebookSaved", requestId, data }).eventId };
+  }
   const report = JSON.parse(p.bytes(run.reportDigest).toString("utf8"));
   const rows = notebookRows.parse(report.rows);
   const original = p.bytes(version.digest);
@@ -301,6 +349,11 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
   const version = history(p).find(v => v.eventId === batch.versionId);
   if (!version || p.objectByteLength(version.digest) !== version.size)
     throw new ServiceError("CONFIG_CONFLICT", "Unknown notebook revision");
+  if (
+    version.parameterOrigin &&
+    ((batch.engine ?? "python") !== "python" || batch.profileDigest !== version.parameterOrigin.profileDigest)
+  )
+    throw new ServiceError("CONFIG_CONFLICT", "Parameter snapshot requires the original Python profile");
   const previous = memories.get(p);
   if (batch.live && (!batch.engine || batch.engine === "lean4" || batch.positions.length !== 1 || !batch.profileDigest))
     throw new ServiceError("INVALID_REQUEST", "Live execution requires one cell and a pinned Jupyter kernel");

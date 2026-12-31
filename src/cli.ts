@@ -887,7 +887,7 @@ async function runCommand(cmd: string, args: string[]) {
         if (!root)
           throw new ServiceError(
             "INVALID_REQUEST",
-            "adept notebook import|export|history|run|live|session|runs|result|capture|propose|cancel PROJECT ...",
+            "adept notebook import|export|history|run|live|session|runs|result|capture|parameter|propose|cancel PROJECT ...",
           );
         const { projectId } = await openProject(client, root);
         if (action === "session" && !versionId) return await client.request("notebook.session", { projectId });
@@ -909,6 +909,28 @@ async function runCommand(cmd: string, args: string[]) {
             runId: option,
             requestId: randomUUID(),
           });
+        if (action === "parameter" && versionId && option && rest.length === 4 && /^[1-9][0-9]*$/.test(rest[1])) {
+          const [name, cell, variable, raw] = rest;
+          const position = Number(cell) - 1;
+          const run = await client.request("notebook.result", { projectId, versionId, runId: option });
+          const widget = run.controls?.find(c => c.position === position && c.widget.variable === variable)?.widget;
+          if (!widget) throw new ServiceError("INVALID_REQUEST", "No matching widget at this cell");
+          const value: unknown = JSON.parse(raw);
+          if (widget.kind === "Checkbox" ? typeof value !== "boolean" : typeof value !== "number")
+            throw new ServiceError("INVALID_REQUEST", "Expected a compatible JSON number or boolean");
+          return await client.request("notebook.capture", {
+            projectId,
+            versionId,
+            runId: option,
+            name,
+            requestId: randomUUID(),
+            parameter: {
+              position,
+              widget:
+                widget.kind === "Checkbox" ? { ...widget, value: Boolean(value) } : { ...widget, value: Number(value) },
+            },
+          });
+        }
         if (action === "capture" && versionId && option && rest.length <= 1)
           return await client.request("notebook.capture", {
             name: rest[0],

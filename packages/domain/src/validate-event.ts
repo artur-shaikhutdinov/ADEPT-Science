@@ -188,6 +188,29 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
     case "NotebookSaved": {
       const parsed = notebookVersionSchema.safeParse(d);
       if (!parsed.success) throw new ServiceError("INVALID_REQUEST", "Invalid notebook revision");
+      const origin = parsed.data.parameterOrigin;
+      if (origin) {
+        const source = state.events.find(e => e.type === "NotebookBatchStarted" && e.eventId === origin.runId);
+        const run = batchSchema.safeParse(source?.data);
+        if (
+          parsed.data.previous ||
+          parsed.data.capturedRunId ||
+          !parsed.data.snapshotName ||
+          !run.success ||
+          run.data.live ||
+          (run.data.engine ?? "python") !== "python" ||
+          run.data.profileDigest !== origin.profileDigest ||
+          !run.data.positions.includes(origin.position) ||
+          !state.events.some(
+            e =>
+              e.type === "NotebookBatchEnded" &&
+              e.data.runId === origin.runId &&
+              e.data.outcome === "completed" &&
+              e.data.reportDigest,
+          )
+        )
+          throw new ServiceError("INVALID_REQUEST", "Invalid parameter snapshot source");
+      }
       if (
         parsed.data.capturedRunId &&
         (parsed.data.previous ||
