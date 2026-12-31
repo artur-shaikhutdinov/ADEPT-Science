@@ -1393,6 +1393,29 @@ html[data-desktop="darwin"] .settings-topbar {
   font-weight: 600;
 }
 
+.notebook-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.notebook-panel > p {
+  margin: 0;
+}
+.notebook-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.notebook-actions > div {
+  flex-basis: 100%;
+}
+.notebook-actions > * {
+  max-width: 100%;
+}
 .attempt-card {
   border: 1px solid var(--border);
   background: var(--bg-elevated);

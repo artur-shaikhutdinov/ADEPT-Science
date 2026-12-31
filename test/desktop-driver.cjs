@@ -675,12 +675,12 @@ async function drive() {
           kib: app.getAppMetrics().find(m => m.pid === win.webContents.getOSProcessId()).memory.workingSetSize,
         };
       } else if (parsed.action === "layoutE") {
-        const [w, h, z, locale, theme] = parsed.payload;
+        const [w, h, z, locale, theme, notebook] = parsed.payload;
         win.setContentSize(w, h);
         win.webContents.setZoomFactor(z);
         await pause(380);
         response = await win.webContents.executeJavaScript(`(()=>{
-          const e=document.querySelector('.paper-editor');
+          const e=document.querySelector('${notebook ? '[data-testid="notebook-center"]' : ".paper-editor"}');
           const root=document.documentElement;
           const rect=selector=>document.querySelector(selector).getBoundingClientRect();
           const top=rect('.topbar-right');
@@ -691,12 +691,20 @@ async function drive() {
               const box=b.getBoundingClientRect();
               return box.top<drawer.top-2 || box.bottom>drawer.bottom+2 || box.right>innerWidth+1;
             });
-          return { w:innerWidth,h:innerHeight,page:root.scrollWidth-innerWidth,theme:root.dataset.theme,
+          const hint=!!document.querySelector('[data-testid="narrow-panels-hint"]');
+          const cell=e.querySelector('[data-testid="notebook-markdown"]');
+          if(cell && innerHeight<450) cell.scrollIntoView({block:"center"});
+          else if(cell) e.scrollIntoView({block:"start"});
+          return { hint,w:innerWidth,h:innerHeight,page:root.scrollWidth-innerWidth,theme:root.dataset.theme,
             locale:root.lang,editor:e.clientWidth,overflow:e.scrollWidth-e.clientWidth,buttons:buttons.length,collision };
         })()`);
         if (/^(en|ru)$/.test(locale) && /^(dark|light)$/.test(theme))
           await fs.writeFile(
-            path.resolve("release/e-layout/" + [Number(w), Number(h), Number(z), locale, theme].join("-") + ".png"),
+            path.resolve(
+              (notebook ? "release/v064-layout/" : "release/e-layout/") +
+                [Number(w), Number(h), Number(z), locale, theme].join("-") +
+                ".png",
+            ),
             (await win.webContents.capturePage()).toPNG(),
           );
       } else if (parsed.action === "captureHarnesses") {

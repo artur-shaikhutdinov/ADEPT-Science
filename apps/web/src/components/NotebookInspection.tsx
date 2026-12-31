@@ -46,6 +46,7 @@ export function NotebookInspection({
   const [visiblePlot, showPlot] = React.useState<string>();
   const [position, setPosition] = React.useState(0);
   const request = React.useRef(0);
+  const fileInput = React.useRef<HTMLInputElement>(null);
   const [history, list] = React.useState<NotebookVersion[]>([]);
   const [busy, wait] = React.useState(false);
   const [editing, edit] = React.useState<string>();
@@ -205,24 +206,26 @@ export function NotebookInspection({
   }
   const cell = view?.book.cells[position];
   return (
-    <section className="attempt-card" data-testid={view ? "notebook-inspection" : "notebook-empty"}>
+    <section className="attempt-card notebook-panel" data-testid={view ? "notebook-inspection" : "notebook-empty"}>
       <strong>{view?.name ?? t("inspector.notebookEmpty")}</strong>
       <p className="muted">{t("notebook.static")}</p>
-      <label>
-        {t("notebook.open")}
-        <input
-          style={{ maxWidth: "100%" }}
-          disabled={busy || dirty || editing !== undefined}
-          type="file"
-          accept=".ipynb"
-          onChange={event => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = "";
-            if (file) void open(file);
-          }}
-        />
-      </label>
-      <fieldset disabled={busy || editing !== undefined} style={{ minWidth: 0, border: 0, padding: 0 }}>
+      <input
+        hidden
+        ref={fileInput}
+        aria-label={t("notebook.open")}
+        disabled={busy || dirty || editing !== undefined}
+        type="file"
+        accept=".ipynb"
+        onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file) void open(file);
+        }}
+      />
+      <fieldset disabled={busy || editing !== undefined} className="notebook-actions">
+        <button disabled={dirty} onClick={() => fileInput.current?.click()}>
+          {t("notebook.open")}
+        </button>
         <button disabled={dirty} onClick={create}>
           {t("notebook.new")}
         </button>
@@ -275,10 +278,10 @@ export function NotebookInspection({
                 {t("notebook.discard")}
               </button>
             )}
-            <div>
+            <div className="notebook-actions">
               {(["code", "markdown", "raw"] as const).map(kind => (
                 <button key={kind} onClick={() => change(kind)}>
-                  + {kind}
+                  + {t(kind === "code" ? "notebook.code" : kind === "raw" ? "notebook.raw" : "notebook.markdown")}
                 </button>
               ))}
             </div>
@@ -327,7 +330,14 @@ export function NotebookInspection({
                   ‹
                 </button>
                 <span>
-                  {position + 1} / {view.book.cells.length} · {cell.kind}
+                  {position + 1} / {view.book.cells.length} ·{" "}
+                  {cell.kind === "code"
+                    ? t("notebook.code")
+                    : cell.kind === "markdown"
+                      ? t("notebook.markdown")
+                      : cell.kind === "raw"
+                        ? t("notebook.raw")
+                        : cell.kind}
                 </span>
                 <button
                   aria-label={t("notebook.next")}
