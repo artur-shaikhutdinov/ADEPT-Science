@@ -536,6 +536,8 @@ try {
     assert.match(preview.first, /result=42/);
     assert.equal(preview.image, false);
     assert.match(preview.second, /second cell/);
+    assert.equal(preview.math, true);
+    assert.equal(preview.unsafe, false);
     await win.run("click", "notebook-save");
     await win.state(s => s.notebookSaved.includes("v1"), "Notebook revision persisted to the opened project");
     await win.run("click", "notebook-expand");

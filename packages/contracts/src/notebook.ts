@@ -19,7 +19,17 @@ export const environmentCommand = z.strictObject({
 export type EnvironmentCommand = z.infer<typeof environmentCommand>;
 export type EnvironmentReply =
   | { kind: "versions"; items: { id: string; active: boolean; version?: string; planDigest?: string }[] }
-  | { kind: "plan"; planDigest: string; platform: string; packages: string[]; bytes?: number; archive?: string }
+  | {
+      kind: "plan";
+      planDigest: string;
+      platform: string;
+      packages: string[];
+      bytes?: number;
+      archive?: string;
+      sources: string[];
+      estimatedBytes: number;
+      availableBytes: number;
+    }
   | { kind: "diff"; id: string; reviewDigest: string; added: string[]; removed: string[]; version: string }
   | { kind: "activated" | "cancelled" };
 const multiline = z.union([z.string(), z.array(z.string())]);

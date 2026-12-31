@@ -94,8 +94,19 @@ export function NotebookEnvironmentManager({
             {reply.platform} · {reply.bytes !== undefined ? Math.ceil(reply.bytes / 1048576) + " MiB" : reply.archive} ·{" "}
             {reply.packages.length}
           </p>
+          <p role={reply.availableBytes < reply.estimatedBytes ? "alert" : undefined}>
+            {reply.availableBytes < reply.estimatedBytes ? "⚠ " : ""}
+            {t("notebook.diskEstimate")} · {Math.ceil(reply.estimatedBytes / 1048576)} MiB
+            {" · "}
+            {t("notebook.diskAvailable")} · {Math.floor(reply.availableBytes / 1048576)} MiB
+          </p>
+          {reply.sources.map(s => (
+            <p key={s} style={{ overflowWrap: "anywhere" }}>
+              {s}
+            </p>
+          ))}
           <p>SHA-256 · {reply.planDigest}</p>
-          <ol data-testid="environment-packages" style={{ maxHeight: 220, overflow: "auto" }}>
+          <ol data-testid="environment-packages" style={{ maxHeight: 220, overflow: "auto", overflowWrap: "anywhere" }}>
             {reply.packages.map(item => (
               <li key={item}>{item}</li>
             ))}

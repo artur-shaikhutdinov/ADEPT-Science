@@ -718,7 +718,7 @@ async function drive() {
               { id: 'a', cell_type: 'code', metadata: { trusted: true }, execution_count: 1,
                 source: 'print(42)', outputs: [{ output_type: 'display_data', metadata: {},
                   data: { 'text/plain': 'result=42', 'text/html': '<img id="unexpected-notebook-image">' } }] },
-              { id: 'b', cell_type: 'markdown', metadata: {}, source: 'second cell' }
+              { id: 'b', cell_type: 'markdown', metadata: {}, source: '**second cell** $x^2$ <img src=external> ![link](https://example.invalid/missing)' }
             ]
           });
           transfer.items.add(new File([source], 'sample.ipynb'));
@@ -731,7 +731,7 @@ async function drive() {
               const image = Boolean(card.querySelector('img'));
               card.querySelector('button[aria-label="Next cell"]').click();
               await new Promise(resolve => setTimeout(resolve, 50));
-              return { first, image, second: card.textContent };
+              return { first, image, second: card.textContent, math: !!card.querySelector(".notebook-markdown .katex"), unsafe:!!card.querySelector(".notebook-markdown img, .notebook-markdown script") };
             }
             await new Promise(resolve => setTimeout(resolve, 20));
           }

@@ -1,5 +1,6 @@
 import type { KernelSession, NotebookRun, NotebookEnvironment } from "../../../../packages/contracts/src/browser.ts";
 import { NotebookEnvironmentManager } from "./NotebookEnvironmentManager.tsx";
+import { Preview } from "./MarkdownPreview.tsx";
 import { Plot } from "./ScientificPlot/Plot.tsx";
 import { useTranslate } from "../hooks/useTranslate.ts";
 import React from "react";
@@ -349,7 +350,13 @@ export function NotebookInspection({
                 </>
               ) : (
                 <>
-                  <pre style={{ overflow: "auto", maxHeight: "35vh" }}>{cell.source}</pre>
+                  {cell.kind === "markdown" && cell.source.length <= 65536 ? (
+                    <div className="notebook-markdown" data-testid="notebook-markdown">
+                      <Preview source={cell.source} />
+                    </div>
+                  ) : (
+                    <pre style={{ overflow: "auto", maxHeight: "35vh" }}>{cell.source}</pre>
+                  )}
                   {["raw", "code", "markdown"].includes(cell.kind) && (
                     <button disabled={busy} onClick={() => edit(cell.source)}>
                       {t("notebook.edit")}

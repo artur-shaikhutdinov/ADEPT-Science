@@ -32,6 +32,11 @@ test("a cancelled environment job is scoped to its initiating project and releas
     }),
     /untrusted/,
   );
+  const plan = await manage(host, "a", command, trust);
+  assert.ok(plan.kind === "plan");
+  assert.ok(plan.estimatedBytes > 0 && plan.availableBytes >= 0);
+  assert.ok(plan.sources.some(s => s.includes("julialang-s3.julialang.org")));
+  assert.ok(!JSON.stringify(plan).includes(host));
   const pending = manage(host, "a", command, trust);
   await assert.rejects(manage(host, "b", cancel, trust), /Unknown operation/);
   await assert.rejects(manage(host, "b", command, trust), /busy/);

@@ -229,6 +229,8 @@
   "notebook.manage": "Manage environments",
   "notebook.manageInfo": "Preparation downloads packages. Switching changes the default for all projects on this host. Running calculations keep their environment.",
   "notebook.versions": "Installed versions",
+  "notebook.diskEstimate": "Estimated space including temporary files",
+  "notebook.diskAvailable": "Free space",
   "notebook.plan": "Review installation plan",
   "notebook.stage": "Download and test separately",
   "notebook.activate": "Switch to this version",

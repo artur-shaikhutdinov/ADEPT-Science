@@ -1,3 +1,4 @@
+import { statfs } from "node:fs/promises";
 import {
   canonical,
   digest,
@@ -50,13 +51,23 @@ export function environmentManager() {
           const plan = await prepare(host, undefined, signal);
           signal.throwIfAborted();
           if (!("platform" in plan)) throw Error("Expected plan");
+          const { bavail, bsize } = await statfs(host);
+          // Peak allowance includes temporary copies. Windows reference profiles
+          // measured ~918 MB for R and ~1152 MB for Julia before staging.
+          const estimatedBytes = "bytes" in plan ? plan.bytes * 7 : 3 * 1024 ** 3;
           return {
             kind: "plan",
+            availableBytes: bavail * bsize,
+            estimatedBytes,
+            sources:
+              "bytes" in plan
+                ? ["micromamba " + plan.release + " · " + plan.managerDigest, "https://conda.anaconda.org/conda-forge"]
+                : [plan.url + " · " + plan.sha256, "https://pkg.julialang.org"],
             planDigest: plan.planDigest,
             platform: plan.platform,
             ...("bytes" in plan ? { bytes: plan.bytes } : { archive: plan.archive }),
             packages: plan.packages.map(
-              p => p.name + " " + p.version + " · " + ("sha256" in p ? p.sha256 : (p.tree ?? "stdlib")),
+              p => p.name + " " + p.version + " · " + ("sha256" in p ? p.url + " · " + p.sha256 : (p.tree ?? "stdlib")),
             ),
           };
         }
