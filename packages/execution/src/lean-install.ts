@@ -1,3 +1,4 @@
+import { resolveLeanRelease } from "./elan.ts";
 import { fileDigest, download, extract } from "./archives.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,13 +25,14 @@ export async function installLean(hostDir: string, signal?: AbortSignal) {
   const installed = path.join(tools, "lean-" + version);
   const exe = process.platform === "win32" ? "bin/lean.exe" : "bin/lean";
   const activate = async (prefix: string, executableSha256: string) => {
+    const manager = await resolveLeanRelease(tools, prefix, version, signal);
     const receipt = await checkLeanFile(
       { prefix, executableSha256, version },
       { source: "theorem identity (x : Nat) : x = x := rfl", theorem: "identity", stagingRoot: tools, signal },
     );
     if (receipt.status !== "verified")
       throw new Error("Lean control theorem failed: " + (receipt.error ?? receipt.status));
-    return { version, executableSha256, sandbox: receipt.sandbox };
+    return { version, executableSha256, sandbox: receipt.sandbox, manager };
   };
   const lake = process.platform === "win32" ? "bin/lake.exe" : "bin/lake";
   const existing = fs.existsSync(installed);

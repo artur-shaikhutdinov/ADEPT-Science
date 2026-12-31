@@ -253,7 +253,7 @@ Review Julia 1.13.3 and the pinned IJulia 1.34.5 dependency trees with `pnpm ade
 
 To prepare a local R kernel, review the conda-forge package list from `pnpm adept environment plan r`. Use its digest with `pnpm adept environment install r PLAN_SHA256`. This stages a new profile without changing the active one. Inspect the returned ID with `pnpm adept environment diff r ID`, then run `pnpm adept environment activate r ID` to switch. An existing prefix can also be registered with `pnpm adept notebook register-r PREFIX`.
 
-Run `pnpm adept lean install` to prepare Lean and Lake. Existing Lean installations acquire their Lake digest from the checked release archive. For a local project with an entry point and one imported module, run
+Run `pnpm adept lean install` to prepare Lean and Lake. A private elan home verifies both tool paths without changing your default toolchain. If the project contains `lean-toolchain`, its contents must match `leanprover/lean4:v4.37.1`. Existing Lean installations acquire their Lake digest from the checked release archive. For a local project with an entry point and one imported module, run
 
 ```sh
 pnpm adept lean lake /path/to/project Check.lean lakefile.toml Model.lean

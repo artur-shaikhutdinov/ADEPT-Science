@@ -42,6 +42,14 @@ export async function checkLakeProject(
   )
     throw Error("Expected an entry point, a single Lake configuration and unique sources");
   const base = await fs.realpath(root);
+  const pin = await fs.lstat(path.join(base, "lean-toolchain")).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "ENOENT") throw e;
+    return null;
+  });
+  if (pin) {
+    if (!pin.isFile() || pin.nlink !== 1 || pin.size > 256) throw Error("Unsafe lean-toolchain");
+    if (!inputs.includes("lean-toolchain")) inputs.push("lean-toolchain");
+  }
   const grant = normalizeSandboxGrant({
     requireOsSandbox: true,
     network: "deny",
@@ -61,7 +69,9 @@ export async function checkLakeProject(
       signal?.throwIfAborted();
       if (
         n.length > 240 ||
-        (n !== "lakefile.toml" && !/^(?:[A-Za-z_][A-Za-z_0-9]*\/)*[A-Za-z_][A-Za-z_0-9]*\.lean$/.test(n)) ||
+        (n !== "lean-toolchain" &&
+          n !== "lakefile.toml" &&
+          !/^(?:[A-Za-z_][A-Za-z_0-9]*\/)*[A-Za-z_][A-Za-z_0-9]*\.lean$/.test(n)) ||
         /(?:^|\/)(?:con|nul|aux|prn|com\d|lpt\d)(?:\.|\/)/i.test(n)
       )
         throw Error("Invalid Lake source name");
@@ -71,7 +81,9 @@ export async function checkLakeProject(
         throw Error("Unsafe or oversized Lake source");
       const bytes = await fs.readFile(src, { signal });
       if (bytes.length !== info.size || bytes.includes(0)) throw Error("Invalid or changed Lake source");
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      if (n === "lean-toolchain" && text.trim() !== "leanprover/lean4:v" + version)
+        throw Error("Unsupported lean-toolchain. Expected leanprover/lean4:v" + version);
       sources.push({ name: n, digest: digest(bytes) });
       const frozen = path.join(attemptIn, n);
       await fs.mkdir(path.dirname(frozen), { recursive: true });

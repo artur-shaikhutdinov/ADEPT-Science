@@ -27,7 +27,12 @@ test(
       checkLakeProject(prefix!, staging, root, "Check.lean", ["lakefile.toml", name]);
     await assert.rejects(run("../Model.lean"), /Invalid Lake/);
     await assert.rejects(run(".lake/build/lib/lean/Model.olean"), /Invalid Lake/);
+    const pin = path.join(root, "lean-toolchain");
+    await fs.writeFile(pin, "leanprover/lean4:nightly");
+    await assert.rejects(run(), /Unsupported lean-toolchain/);
+    await fs.writeFile(pin, "leanprover/lean4:v4.37.1\r\n");
     const good = await run();
+    assert.ok(good.sources.some(s => s.name === "lean-toolchain"));
     assert.equal(good.status, "compiled", good.diagnostics);
     assert.match(good.diagnostics, /expected.*does not depend on any axioms/);
     assert.equal(good.leanDigest, process.env.ADEPT_TEST_LEAN_DIGEST);
