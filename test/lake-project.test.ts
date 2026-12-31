@@ -5,6 +5,16 @@ import path from "node:path";
 import test from "node:test";
 import { checkLakeProject } from "../packages/execution/src/lake.ts";
 
+import { simpleLakeLibraries } from "../packages/execution/src/lake-windows.ts";
+
+test("the Windows piped compiler is limited to default local libraries", () => {
+  const basic = 'name = "sample"\n[[lean_lib]]\nname = "Model"';
+  assert.ok(simpleLakeLibraries(basic, ["Model.lean", "Model/Base.lean"]));
+  assert.ok(!simpleLakeLibraries(basic, ["Other.lean"]));
+  assert.ok(!simpleLakeLibraries(basic + '\nmoreLeanArgs = ["-DautoImplicit=false"]', ["Model.lean"]));
+  assert.ok(!simpleLakeLibraries(basic + '\n[[require]]\nname = "Pkg"', ["Model.lean"]));
+});
+
 const prefix = process.env.ADEPT_TEST_LEAN_PREFIX;
 test(
   "Lake elaborates reviewed modules in a clean sandbox and never certifies an imported theorem",
@@ -35,6 +45,7 @@ test(
     assert.ok(good.sources.some(s => s.name === "lean-toolchain"));
     assert.equal(good.status, "compiled", good.diagnostics);
     assert.match(good.diagnostics, /expected.*does not depend on any axioms/);
+    if (process.platform === "win32") assert.match(good.driverDigest!, /^[a-f0-9]{64}$/);
     assert.equal(good.leanDigest, process.env.ADEPT_TEST_LEAN_DIGEST);
     await fs.writeFile(path.join(root, "Model.lean"), "def sample : Nat := 6 * 8\n");
     const bad = await run();

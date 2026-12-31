@@ -4,6 +4,7 @@ import { digest, normalizeSandboxGrant } from "../../contracts/src/index.ts";
 import { prepareLakeSandbox } from "./sandbox.ts";
 import { executeSandboxedOnce, sandboxedRunError } from "./sandbox-runner.ts";
 import { fileDigest } from "./archives.ts";
+import { windowsLakeDriver, simpleLakeLibraries } from "./lake-windows.ts";
 import { version } from "./lean-install.ts";
 
 // A fresh source-only project. Nothing in .lake, user startup files or external
@@ -64,6 +65,7 @@ export async function checkLakeProject(
     const [attemptIn, attemptOut, attemptTmp] = ["in", "out", "tmp"].map(n => path.join(attemptDir, n));
     for (const d of [attemptIn, attemptOut, attemptTmp]) await fs.mkdir(d);
     const sources = [];
+    let piped = false;
     let size = 0;
     for (const n of inputs) {
       signal?.throwIfAborted();
@@ -84,6 +86,11 @@ export async function checkLakeProject(
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       if (n === "lean-toolchain" && text.trim() !== "leanprover/lean4:v" + version)
         throw Error("Unsupported lean-toolchain. Expected leanprover/lean4:v" + version);
+      if (process.platform === "win32" && n === "lakefile.toml")
+        piped = simpleLakeLibraries(
+          text,
+          files.filter(f => f.endsWith(".lean")),
+        );
       sources.push({ name: n, digest: digest(bytes) });
       const frozen = path.join(attemptIn, n);
       await fs.mkdir(path.dirname(frozen), { recursive: true });
@@ -94,10 +101,12 @@ export async function checkLakeProject(
         await fs.writeFile(staged, bytes, { flag: "wx" });
       }
     }
+    const driver = "_adept-lake-driver.lean";
+    if (piped) await fs.writeFile(path.join(attemptIn, driver), windowsLakeDriver, { flag: "wx" });
     const spec = prepareLakeSandbox(
       {
-        entrypointLogical: entry,
-        scriptArgs: [],
+        entrypointLogical: piped ? driver : entry,
+        scriptArgs: piped ? inputs.filter(n => n.endsWith(".lean")) : [],
         attemptDir,
         attemptIn,
         attemptOut,
@@ -107,6 +116,7 @@ export async function checkLakeProject(
       },
       lake.exe,
       version,
+      piped ? lean.exe : undefined,
     );
     const start = performance.now();
     const result = await executeSandboxedOnce(spec, grant, signal);
@@ -123,6 +133,7 @@ export async function checkLakeProject(
       version,
       leanDigest: lean.sha,
       lakeDigest: lake.sha,
+      ...(piped ? { driverDigest: digest(windowsLakeDriver) } : {}),
       entry,
       sources,
       diagnostics,

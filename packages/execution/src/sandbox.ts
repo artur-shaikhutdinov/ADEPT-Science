@@ -125,9 +125,12 @@ export function prepareLeanSandbox(opts: RuntimeOptions, exe: string, version: s
   return prepareRuntime({ ...opts, runtime: "lean" as const }, { exe, version, baseArgs: ["--json", "-j1"] });
 }
 
-export function prepareLakeSandbox(opts: RuntimeOptions, exe: string, version: string) {
+export function prepareLakeSandbox(opts: RuntimeOptions, exe: string, version: string, windowsCompiler?: string) {
   if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw Error("Lake requires isolation");
-  return prepareRuntime({ ...opts, runtime: "lean" as const }, { exe, version, baseArgs: ["lean"] });
+  return prepareRuntime(
+    { ...opts, runtime: "lean" as const },
+    { exe, version, baseArgs: windowsCompiler ? ["env", windowsCompiler, "-j1", "--run"] : ["lean"] },
+  );
 }
 
 export function prepareNativeKernelSandbox(opts: RuntimeOptions, runtime: "r" | "julia", exe: string, version: string) {
