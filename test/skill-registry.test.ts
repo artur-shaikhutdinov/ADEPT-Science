@@ -314,6 +314,47 @@ test("distribution requires library permission, an exact pin and project policy,
     assert.equal(receipt.fileCount, 2);
     fs.unlinkSync(path.join(copy, "SKILL.md"));
     assert.deepEqual(await run(), receipt);
+    const { moveSnapshot } = await import("../apps/server/src/data.ts");
+    create("restricted");
+    const restricted = (await listProjectSkills(root)).skills.find(s => s.skillId === "restricted")!;
+    await pinProjectSkill(
+      project,
+      root,
+      "pin-restricted",
+      {
+        pin: {
+          skillId: restricted.skillId,
+          version: restricted.version,
+          digest: restricted.digest,
+          sourceId: "project",
+        },
+        expectedEventId: null,
+      },
+      hostDir,
+    );
+    const exported = path.join(hostDir, "portable");
+    await moveSnapshot(project.dir, exported, project);
+    const manifest = path.join(exported, "snapshot.json");
+    const snapshot = JSON.parse(fs.readFileSync(manifest, "utf8"));
+    assert.deepEqual(
+      snapshot.skills.map((s: { distribution: string }) => s.distribution),
+      ["archived", "reference"],
+    );
+    assert.equal(snapshot.skills[0].bytes, receipt.bytes);
+    assert.equal(snapshot.skills[1].files, 0);
+    const fresh = path.join(hostDir, "fresh");
+    await moveSnapshot(exported, fresh);
+    const recovered = new Project(fresh);
+    try {
+      assert.equal(currentSkillPins(recovered.events).size, 2);
+      assert.deepEqual((await listProjectSkills(fresh)).skills, []);
+      assert.equal(recovered.bytes(files.find(f => f.path === "SKILL.md")!.digest).toString(), "instructions");
+    } finally {
+      recovered.close();
+    }
+    snapshot.skills[1].distribution = "archived";
+    fs.writeFileSync(manifest, JSON.stringify(snapshot));
+    await assert.rejects(moveSnapshot(exported, path.join(hostDir, "tampered")), /report mismatch/);
     const archive = path.join(hostDir, "archive.json");
     project.archive(archive);
     const dest = path.join(hostDir, "restored");
@@ -382,6 +423,26 @@ test("Git skill preview is inert, commit-specific and cannot displace a reviewed
     const catalog = async () =>
       (await skillCatalog(root, { hostDir, projectId })).skills.filter(s => s.sourceId.startsWith("git:"));
     const head = commit();
+    const { dataHost } = await import("./data-fixture.ts");
+    const { ws, ipc, written, server, projectId: localId } = await dataHost(t);
+    const ipcBefore = written();
+    const command = { kind: "preview", id: "lab", remote: repo, allowCopy: false };
+    assert.equal((await ws.refused("skill.library", { command }))[0], "UNAUTHORIZED");
+    server.setProjectTrust(localId, false);
+    assert.equal((await ipc.refused("skill.library", { command }))[0], "UNAUTHORIZED");
+    server.setProjectTrust(localId, true);
+    assert.equal((await ws.refused("skill.library", { command }))[0], "UNAUTHORIZED");
+    const review = await ipc.call("skill.library", { command });
+    assert.equal(review.commit, head);
+    assert.equal(review.changes[0].change, "added");
+    assert.ok(!JSON.stringify(review).includes(JSON.stringify(repo).slice(1, -1)));
+    const activate = { kind: "activate", reviewDigest: review.reviewDigest };
+    assert.equal((await ws.refused("skill.library", { command: activate }))[0], "UNAUTHORIZED");
+    assert.equal((await ipc.call("skill.library", { command: activate })).commit, head);
+    assert.ok(
+      (await ipc.call("skill.list", {})).skills.some((s: { sourceId: string }) => s.sourceId.startsWith("git:")),
+    );
+    assert.deepEqual(written(), ipcBefore);
     const first = await previewGitSkills(hostDir, projectId, "lab", repo);
     assert.equal(first.next.commit, head);
     assert.deepEqual(await catalog(), []);

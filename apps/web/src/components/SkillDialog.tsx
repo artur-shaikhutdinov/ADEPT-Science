@@ -1,3 +1,4 @@
+import { SkillLibrary } from "./SkillLibrary.tsx";
 import React from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import type {
@@ -26,6 +27,7 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
   const [fromUnit, setFrom] = React.useState("cm");
   const [toUnit, setTo] = React.useState("m");
   useLayer({ id: "skill-dialog", active: true, priority: LAYER_PRIORITY.MODAL, onEscape: close });
+  const [generation, refresh] = React.useReducer(n => n + 1, 0);
   const lookup = React.useRef(dispatch);
   React.useEffect(() => {
     let active = true;
@@ -47,7 +49,7 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
     return () => {
       active = false;
     };
-  }, [projectId]);
+  }, [projectId, generation]);
   const report = skillPortability(catalog?.skills ?? [], pins, rules);
   const ordered = React.useMemo(() => {
     const groups = new Map<string, NonNullable<typeof catalog>["skills"]>();
@@ -171,6 +173,16 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
         <Dialog.Popup className="palette-modal acp-modal" data-testid="skill-dialog">
           <Dialog.Title className="acp-modal-title">{t("skills.title")}</Dialog.Title>
           <div className="acp-modal-form" style={{ overflowY: "auto", overflowWrap: "anywhere" }}>
+            <SkillLibrary
+              key={projectId}
+              locale={locale}
+              projectId={projectId}
+              refresh={() => {
+                ask(false);
+                setReceipt(undefined);
+                refresh();
+              }}
+            />
             {failed && <p role="alert">{t("skills.failed")}</p>}
             {catalog && (
               <details>

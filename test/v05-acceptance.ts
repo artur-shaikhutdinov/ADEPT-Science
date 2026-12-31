@@ -380,6 +380,45 @@ try {
     await win.state(s => s.skillRunReady && !s.skillOutput, "Pinning alone does not run a skill");
     await win.run("click", "skill-run");
     const units = await win.state(s => s.skillOutput.includes("1.25 meter"), "Convert 125 cm to metres");
+    const library = path.join(tmp, "Git методы");
+    const methodDir = path.join(library, "skills", "fixture");
+    fs.mkdirSync(methodDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(methodDir, "manifest.json"),
+      JSON.stringify({
+        schema: 1,
+        skillId: "fixture",
+        title: "Review method",
+        version: "1.0.0",
+        inputs: ["mass"],
+        outputs: ["dimension"],
+        dependencies: [],
+        permissions: ["read-inputs"],
+      }),
+    );
+    fs.writeFileSync(path.join(methodDir, "SKILL.md"), "Fixture instructions");
+    const libraryGit = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: library,
+        windowsHide: true,
+        encoding: "utf8",
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(tmp, "empty") },
+      }).trim();
+    libraryGit("init", "-q");
+    libraryGit("add", "skills");
+    libraryGit("-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit", "-qm", "fixture");
+    const libraryHead = libraryGit("rev-parse", "HEAD");
+    await win.run("click", "skill-library");
+    await win.run("type", { id: "library-id", value: "fixture" });
+    await win.run("type", { id: "library-remote", value: library });
+    await win.run("click", "library-preview");
+    const plan = await win.state(s => s.libraryReview.includes(libraryHead), "Review Git method before activation");
+    assert.equal(plan.libraryActive, "");
+    assert.match(plan.libraryReview, /read-inputs/);
+    assert.match(plan.libraryReview, /SKILL.md/);
+    await win.run("click", "library-confirm");
+    await win.state(s => s.libraryActive.includes(libraryHead), "Activate only the reviewed commit");
+    record("skill-library", { commit: libraryHead });
     await win.run("key", "Escape");
     await win.state(s => !s.skillDialog, "Close skill inspection");
     record("skill-dimensions", { output: units.skillOutput });

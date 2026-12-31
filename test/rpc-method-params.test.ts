@@ -1356,6 +1356,10 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["a path that is a number", { projectId, path: 5 }, /File path is required/],
   ],
   "workspace.git.status": onlyProjectRows,
+  "skill.library": ({ projectId }) => [
+    ["missing command", { projectId }, /object/i],
+    ["invalid review", { projectId, command: { kind: "activate", reviewDigest: "short" } }, /invalid|sha|digest/i],
+  ],
   "skill.list": onlyProjectRows,
   "skill.policies": onlyProjectRows,
   "skill.policy": ({ projectId }) => [

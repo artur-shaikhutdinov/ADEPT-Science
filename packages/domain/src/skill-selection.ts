@@ -24,6 +24,28 @@ export function currentSkillPins(events: readonly EventRecord[]) {
   return pins;
 }
 
+// Rebuild exclusively from the journal. Local trust and paths are never portable.
+export function transferredSkills(events: readonly EventRecord[]) {
+  const active = currentSkillPins(events);
+  const copies = new Map(currentSkillPolicies(events).copies.map(c => [c.pinEventId, c]));
+  return events
+    .filter(e => e.type === "SkillPinned")
+    .map(e => {
+      const { pin, eventId } = recordedSkillPin(e);
+      const copy = copies.get(eventId);
+      return {
+        pin,
+        eventId,
+        active: active.get(pin.skillId)?.eventId === eventId,
+        files: copy?.fileCount ?? 0,
+        bytes: copy?.bytes ?? 0,
+        distribution: copy ? "archived" : pin.sourceId === "builtin" ? "bundled" : "reference",
+        requires:
+          pin.sourceId === "builtin" ? ["matching-runtime", "local-approval"] : ["matching-source", "local-approval"],
+      };
+    });
+}
+
 export interface SkillPolicy {
   priority: readonly string[];
   mandatory?: SkillPin;

@@ -11,7 +11,7 @@ import {
   applyWorktree,
   restoreCheckpoint,
 } from "../worktrees.ts";
-import { copyProjectSkill, skillCatalog, pinProjectSkill } from "../skills.ts";
+import { previewGitSkills, activateGitSkills, copyProjectSkill, skillCatalog, pinProjectSkill } from "../skills.ts";
 import { currentSkillPolicies, currentSkillPins } from "../../../../packages/domain/src/skill-selection.ts";
 import { ServiceError, type TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
 import type { GitSandboxProbeResult } from "../../../../packages/execution/src/index.ts";
@@ -59,6 +59,35 @@ export function workspaceHandlers(host: WorkspaceHost) {
       "worktree.create": ({ projectId, requestId, ...selection }) => {
         const { root, trusted, project } = host.requireProject(projectId);
         return createWorktree(project, root, host.hostDir, trusted, requestId, selection);
+      },
+      "skill.library": async ({ projectId, command }) => {
+        const rt = host.requireProject(projectId);
+        if (!rt.trusted) throw new ServiceError("UNAUTHORIZED", "Trusted project required");
+        try {
+          if (command.kind === "activate") {
+            const ref = await activateGitSkills(host.hostDir, rt.project.projectId, command.reviewDigest);
+            return { kind: "activated" as const, commit: ref.commit };
+          }
+          const { reviewDigest, next, previous, changes, skills } = await previewGitSkills(
+            host.hostDir,
+            rt.project.projectId,
+            command.id,
+            command.remote,
+            command.allowCopy,
+          );
+          return {
+            kind: "preview" as const,
+            reviewDigest,
+            commit: next.commit,
+            previousCommit: previous?.commit,
+            previousCopy: previous?.allowCopy,
+            changes,
+            skills,
+          };
+        } catch {
+          // Never return Git command lines, local paths or credential helper output.
+          throw new ServiceError("CONFIG_CONFLICT", "Cannot verify library. Review the source and preview again.");
+        }
       },
       "skill.list": ({ projectId }) => {
         const { root, project } = host.requireProject(projectId);

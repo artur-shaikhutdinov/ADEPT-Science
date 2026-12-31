@@ -299,6 +299,13 @@ async function saveComparison(projectId: string, md: string, json: string, token
   }
 }
 ipcMain.handle(
+  "desktop:skill-library",
+  (event, projectId: string, command: RpcParamsOf<"skill.library">["command"]) => {
+    assertTrustedSender(event, "skill-library");
+    return answerOf(() => withLocalHostIpc(client => client.request("skill.library", { command }, { projectId })));
+  },
+);
+ipcMain.handle(
   "desktop:environment",
   (event, projectId: string, command: RpcParamsOf<"environment.manage">["command"]) => {
     assertTrustedSender(event, "environment");

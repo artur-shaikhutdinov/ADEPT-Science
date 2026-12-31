@@ -1,3 +1,4 @@
+import { skillLibraryCommand, type SkillLibraryReply } from "../skills.ts";
 import { skillCopySchema, skillPolicyChangeSchema, type SkillPolicies, type SkillCopyReceipt } from "../skills.ts";
 import { z } from "zod";
 import { worktreeRemovalSchema, type WorktreeRemovalReceipt } from "../worktrees.ts";
@@ -82,6 +83,11 @@ export const workspaceMethods = {
   "skill.pin": returns<RecordedSkillPin>()({
     params: skillPinChangeSchema.extend({ projectId, requestId: requiredText("requestId").pipe(z.string().max(160)) }),
     errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
+  "skill.library": returns<SkillLibraryReply>()({
+    localOnly: "Local only",
+    params: z.strictObject({ projectId, command: skillLibraryCommand }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "INVALID_REQUEST", "CONFIG_CONFLICT"],
   }),
   "skill.list": returns<SkillCatalog>()({
     params: z.strictObject({ projectId }),

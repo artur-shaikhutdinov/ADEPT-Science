@@ -1,3 +1,4 @@
+import { transferredSkills } from "../../../packages/domain/src/skill-selection.ts";
 import fs from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 type Job = {
@@ -1212,7 +1213,10 @@ export async function moveSnapshot(src: string, dest: string, project?: Project)
         (hashes["threads.json"] && hashes["threads.json"] !== (await hash(path.join(src, "threads.json"))))
       )
         invalid("Project changed");
-      await fp.writeFile(path.join(tmp, "snapshot.json"), JSON.stringify({ schema: 2, seq, hashes }));
+      await fp.writeFile(
+        path.join(tmp, "snapshot.json"),
+        JSON.stringify({ schema: 2, seq, hashes, skills: transferredSkills(project.events) }),
+      );
     } else {
       const meta = JSON.parse(await fp.readFile(await safe("snapshot.json"), "utf8"));
       if (meta.schema !== 2 || !meta.hashes?.["project.json"]) invalid("Invalid snapshot");
@@ -1222,7 +1226,10 @@ export async function moveSnapshot(src: string, dest: string, project?: Project)
       }
       const opened = new Project(tmp);
       try {
-        if (opened.verify().sequence !== meta.seq) throw Error("Sequence");
+        const verification = opened.verify();
+        if (!verification.ok || verification.sequence !== meta.seq) throw Error("Project verification failed");
+        if (meta.skills !== undefined && canonical(meta.skills) !== canonical(transferredSkills(opened.events)))
+          throw Error("Skill transfer report mismatch");
         for (const d of history(opened))
           if (d.packaged) await run(opened, { action: "index", ...(await indexArgs(opened, d)) });
       } finally {

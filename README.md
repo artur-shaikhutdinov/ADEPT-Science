@@ -247,6 +247,9 @@ pnpm package            # Build desktop package via electron-builder
 
 ### Isolated project checks in V-06.4
 
+In Desktop, use **Research skills → Git library** in a trusted project. Enter a library ID and a local Git repository path or an HTTPS or SSH URL without credentials. Review the commit, file hashes and permission changes, then activate the version. Activation leaves existing pins unchanged. A directory transfer records archived files, external references and required approvals in `snapshot.json`. Import checks that report against the journal. Execution trust stays local.
+
+
 In Desktop, open a saved notebook in a trusted project, choose R or Julia and expand **Manage environments**. Review the package plan, download and test a separate version, inspect the changes and explicitly switch the host default. Installed versions remain available for rollback. Only local IPC can change the environment.
 
 Review Julia 1.13.3 and the pinned IJulia 1.34.5 dependency trees with `pnpm adept environment plan julia`. Stage the approved distribution with `pnpm adept environment install julia PLAN_SHA256`, inspect `pnpm adept environment diff julia ID` and switch with `pnpm adept environment activate julia ID`. Preparation requires network access. The reference profile uses its own depot and disables package build scripts.
@@ -259,7 +262,7 @@ Run `pnpm adept lean install` to prepare Lean and Lake. A private elan home veri
 pnpm adept lean lake /path/to/project Check.lean lakefile.toml Model.lean
 ```
 
-List each required module explicitly with a relative path. The command stages the selected sources in a fresh sandbox with no network or existing `.lake` cache. The report includes the tool and source hashes, compiler diagnostics and elapsed time. A successful build alone does not certify a theorem.
+List each required module explicitly with a relative path. The command stages the selected sources in a fresh sandbox with no network or existing `.lake` cache. The report includes the tool and source hashes, compiler diagnostics and elapsed time. A successful build alone does not certify a theorem. For simple Windows TOML libraries with default settings, ADEPT runs a driver under `lake env` with piped compiler input. Projects with custom options use the standard Lake build path, which may fail if Windows Server denies the sandbox access to the null device.
 
 For exploratory Python, R and Julia sessions, start a kernel from the current cell. Subsequent cells can use its memory for up to three minutes. Executions record their predecessor and warn about changed input cells. Stop the kernel and run all cells cleanly to capture or propose a scientific result. The CLI equivalent is `adept notebook live PROJECT VERSION ENGINE CELL new`. Replace `new` with the previous run ID to continue. Inspect `adept notebook session PROJECT` and stop with `adept notebook cancel PROJECT LAST_RUN_ID`.
 

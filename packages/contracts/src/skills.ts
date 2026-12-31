@@ -2,6 +2,35 @@ import { z } from "zod";
 import { sha256Schema } from "./primitives.ts";
 
 export const skillIdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,79}$/);
+export const skillLibraryCommand = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("preview"),
+    id: skillIdSchema,
+    remote: z.string().min(1).max(2048),
+    allowCopy: z.boolean(),
+  }),
+  z.strictObject({ kind: z.literal("activate"), reviewDigest: sha256Schema }),
+]);
+export type SkillLibraryCommand = z.infer<typeof skillLibraryCommand>;
+export type SkillLibraryReply =
+  | { kind: "activated"; commit: string }
+  | {
+      kind: "preview";
+      reviewDigest: string;
+      commit: string;
+      previousCommit?: string;
+      previousCopy?: boolean;
+      changes: {
+        skillId: string;
+        change: string;
+        addedPermissions: string[];
+        removedPermissions: string[];
+        addedFiles: string[];
+        removedFiles: string[];
+        modifiedFiles: string[];
+      }[];
+      skills: SkillRevision[];
+    };
 const items = z.array(z.string().trim().min(1).max(128)).max(64);
 export const skillManifestSchema = z.strictObject({
   schema: z.literal(1),

@@ -438,6 +438,8 @@ function controls(action, payload) {
     notebookCentered: !!byId("notebook-center")?.contains(byId("notebook-inspection")),
     notebookSaved: byId("notebook-history")?.selectedOptions[0]?.textContent ?? "",
     notebookEmpty: byId("notebook-empty")?.textContent ?? "",
+    libraryReview: byId("library-confirm") ? byId("skill-review").textContent : "",
+    libraryActive: byId("library-active")?.textContent ?? "",
     skillDialog: Boolean(byId("skill-dialog")),
     skillTransferPreview: byId("skill-portability-preview")?.textContent ?? "",
     skillPinReady: byId("skill-pin")?.disabled === false,
