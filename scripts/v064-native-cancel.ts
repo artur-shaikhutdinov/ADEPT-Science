@@ -73,7 +73,11 @@ Sys.sleep(120)`,
         : [
             `
 write("running",string(getpid()))
-run(Cmd([joinpath(ENV["ADEPT_INPUT_DIR"],"bin",Sys.iswindows() ? "julia.exe" : "julia"),"--startup-file=no","-e","write(\\"child\\",string(getpid()));sleep(120)"]);wait=false)
+cmd = Cmd([joinpath(ENV["ADEPT_INPUT_DIR"],"bin",Sys.iswindows() ? "julia.exe" : "julia"),"--startup-file=no","-e","write(\\"child\\",string(getpid()));sleep(120)"])
+# Use real sandbox-local descriptors rather than opening the Windows NUL device.
+open("child.log","w+") do io
+    run(pipeline(cmd, stdin=io, stdout=io, stderr=io);wait=false)
+end
 sleep(120)`,
           ];
   const start = performance.now();
