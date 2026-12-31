@@ -336,9 +336,15 @@ try {
       "decision undone and focus back on Reject",
     );
     // In a narrow window the inspector covers the canvas. Escape takes the decision back and leaves the panel open (#206).
-    const { rightRailVisible } = await screen().run("setContentSize", [900, 740]);
-    if (!rightRailVisible) await screen().run("click", "toggle-right-rail");
-    await screen().state(s => s.rightRailVisible && s.canAccept, "the inspector as an overlay");
+    // Entering narrow layout closes both rails in a React layout effect after the native resize.
+    const wasWide = (await screen().run("read")).viewportWidth >= 1000;
+    await screen().run("resizeSettled", [900, 740]);
+    const narrow = await screen().state(
+      s => s.viewportWidth < 1000 && (!wasWide || !s.rightRailVisible),
+      "narrow layout applied",
+    );
+    if (!narrow.rightRailVisible) await screen().run("click", "toggle-right-rail");
+    await screen().state(s => s.rightRailOverlay && s.canAccept, "the inspector as an overlay");
     await screen().run("acceptHold");
     await screen().state(s => s.focused === "decision-hold-undo", "Undo has focus over the panel");
     await screen().run("sendKey", "Escape");
@@ -352,9 +358,11 @@ try {
     s = await screen().state(s => !s.rightRailVisible, "Escape closes the panel");
     assert.ok(s.decisionHold, "the decision is still held");
     await screen().run("click", "decision-hold-undo");
-    await screen().run("setContentSize", [1440, 900]);
-    if (!(await screen().run("read")).rightRailVisible) await screen().run("click", "toggle-right-rail");
-    await screen().state(s => s.rightRailVisible && s.canAccept, "the wide window again");
+    await screen().run("resizeSettled", [1440, 900]);
+    await screen().state(
+      s => s.viewportWidth >= 1000 && s.rightRailVisible && !s.rightRailOverlay && s.canAccept,
+      "the wide window again",
+    );
     // Past the end of all holds, nothing was sent and the journal did not move.
     await new Promise(resolve => setTimeout(resolve, 11_000));
     assert.equal(submits, 0, "Undo sends nothing");

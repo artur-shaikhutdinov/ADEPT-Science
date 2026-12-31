@@ -355,6 +355,7 @@ function controls(action, payload) {
     leftRailToggleLabel: byId("toggle-left-rail")?.getAttribute("aria-label") ?? "",
     leftRailVisible: Boolean(byId("left-rail")),
     rightRailVisible: Boolean(byId("right-inspector")),
+    rightRailOverlay: Boolean(byId("right-inspector")?.matches(".pane-overlay-right, .pane-fullscreen-right")),
     narrowPanelsHint: Boolean(byId("narrow-panels-hint")),
     // Below 1280 px with the inspector open, the sidebar lies over the center with a backdrop.
     leftRailOverlay: Boolean(byId("left-rail")?.matches(".pane-overlay-left, .pane-fullscreen-left")),
