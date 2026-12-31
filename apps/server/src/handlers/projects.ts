@@ -145,10 +145,10 @@ export function projectsHandlers(host: ProjectsHost) {
       "notebook.runs": ({ projectId, versionId }) => notebookRuns(host.requireProject(projectId).project, versionId),
       "notebook.result": ({ projectId, versionId, runId }) =>
         notebookRun(host.requireProject(projectId).project, versionId, runId),
-      "notebook.propose": ({ projectId, versionId, runId, requestId }) => {
+      "notebook.propose": ({ projectId, versionId, runId, requestId, replaces }) => {
         const rt = host.requireProject(projectId);
         if (!rt.trusted) throw new ServiceError("UNAUTHORIZED", "Trusted project required");
-        return proposeNotebook(rt.project, versionId, runId, requestId);
+        return proposeNotebook(rt.project, versionId, runId, requestId, replaces);
       },
       "notebook.capture": ({ projectId, versionId, runId, requestId, name }) =>
         captureRun(host.requireProject(projectId).project, versionId, runId, requestId, name),

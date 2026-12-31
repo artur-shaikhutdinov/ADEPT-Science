@@ -265,6 +265,8 @@ For exploratory Python, R and Julia sessions, start a kernel from the current ce
 
 After capturing a notebook run, execute every code cell of the saved copy in a clean kernel. When outputs and widget settings match exactly, submit the replay from the notebook panel or with `pnpm adept notebook propose PROJECT VERSION_ID RUN_ID`. The resulting V2 artifact contains the recorded outputs. A separate author decision is required before using it as an accepted manuscript source.
 
+A new snapshot has its own binding by default. To revise a published notebook result, choose the accepted result in the panel or append `--replaces NB-ATTEMPT_UUID` to the proposal command. Use the same kernel type. Submission marks the previous result and its linked text stale. Review the replacement, then review the manuscript diff and confirm the text update separately.
+
 ### CLI Inspection & Harness Probing
 
 ```sh

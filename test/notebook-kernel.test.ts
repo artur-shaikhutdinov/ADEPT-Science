@@ -184,6 +184,57 @@ test(
       assert.deepEqual(paperRpc(reopened, "manuscript.document.get", doc), paper);
       const verifiedAgain = await verifyNotebook(reopened, installed, attemptId, "verify-restored");
       assert.ok(verifiedAgain.passed);
+      const next = insertParameter(portable, 0, { ...original, value: 4 }, "parameter-four");
+      upload(reopened, "four", 0, Buffer.from(next).toString("base64"));
+      const changed = save(reopened, "four", "four-version", {
+        notebookId: randomUUID(),
+        name: "four.ipynb",
+        previous: null,
+        size: next.length,
+        digest: digest(Buffer.from(next)),
+      });
+      const execute = async (versionId: string, request: string) => {
+        const job = startBatch(reopened, installed, request, { ...all, versionId });
+        while (kernelBusy(reopened)) await new Promise(r => setTimeout(r, 50));
+        return notebookRun(reopened, versionId, job.runId);
+      };
+      const four = await execute(changed.eventId, "four");
+      assert.match(four.output!, /\[4\] ok\s+28/);
+      const second = captureRun(reopened, changed.eventId, four.runId, "capture-four", "Slider 4");
+      const check = await execute(second.eventId, "check-four");
+      assert.equal(check.snapshotCheck, "sameOutputs");
+      const readPaper = () => paperRpc(reopened, "manuscript.document.get", doc);
+      assert.deepEqual(readPaper(), paper);
+      const replacement = proposeNotebook(reopened, second.eventId, check.runId, "replace", attemptId);
+      assert.equal(replacement.bindingId, bindingId);
+      assert.equal(readPaper().allowed, false);
+      assert.throws(() => proposeNotebook(reopened, second.eventId, check.runId, "replace"), /Conflicting/);
+      reopened.commit({
+        type: "Accepted",
+        requestId: "accept-four",
+        data: {
+          bindingId,
+          attempt: replacement.attemptId,
+          expectedTarget: reopened.bindings.get(bindingId)!.target,
+          expectedAccepted: reopened.bindings.get(bindingId)!.accepted,
+        },
+      });
+      assert.deepEqual(proposeNotebook(reopened, second.eventId, check.runId, "replace", attemptId), replacement);
+      const update = (method: "manuscript.proposeUpdate" | "manuscript.applyChangeSet") => {
+        const { revision, baseDigest } = readPaper();
+        paperRpc(reopened, method, { ...doc, expectedRevision: revision, baseDigest, keys: ["experiment"] }, method);
+      };
+      assert.equal(readPaper().revision, paper.revision);
+      assert.equal(readPaper().rendered, paper.rendered);
+      update("manuscript.proposeUpdate");
+      assert.equal(readPaper().revision, paper.revision + 1);
+      assert.equal(readPaper().bindings[0].attemptId, attemptId);
+      assert.equal(readPaper().proposals[0].attemptId, replacement.attemptId);
+      assert.equal(readPaper().rendered, paper.rendered);
+      update("manuscript.applyChangeSet");
+      assert.equal(readPaper().revision, paper.revision + 2);
+      assert.equal(readPaper().bindings[0].attemptId, replacement.attemptId);
+      assert.equal(readPaper().allowed, true);
       assert.ok(reopened.verify().ok);
     } finally {
       reopened.close();

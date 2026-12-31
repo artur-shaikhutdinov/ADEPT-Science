@@ -45,7 +45,7 @@ function evidence(p: Project, versionId: string, runId: string) {
   const output = rows.map(({ outputs, controls }) => ({ outputs, controls: controls ?? [] }));
   return { version, run, reportDigest: run.reportDigest, environment, output, comparison };
 }
-export function proposeNotebook(p: Project, versionId: string, runId: string, requestId: string) {
+export function proposeNotebook(p: Project, versionId: string, runId: string, requestId: string, replaces?: string) {
   p.assertHealthy();
   const attemptId = "NB-" + runId;
   const existing = p.events.find(e => e.requestId === requestId);
@@ -58,13 +58,23 @@ export function proposeNotebook(p: Project, versionId: string, runId: string, re
     throw new ServiceError("REQUEST_ID_REUSED", "Different notebook result");
   const { version, environment, output, comparison, reportDigest } = evidence(p, versionId, runId);
   if (comparison.snapshotCheck !== "sameOutputs") invalid("Clean replay differs from snapshot");
-  const bindingId = "notebook." + version.notebookId;
+  const predecessor = replaces ? p.results.get(replaces) : undefined;
+  if (
+    replaces &&
+    (replaces === attemptId ||
+      predecessor?.execution?.engineId !== "adept.notebook" ||
+      !predecessor.bindingId.startsWith("notebook.") ||
+      predecessor.metadata?.engine !== environment.engine)
+  )
+    invalid("Select an accepted notebook result from the same engine");
+  const bindingId = predecessor?.bindingId ?? "notebook." + version.notebookId;
   const prior = p.results.get(attemptId);
   if (prior) {
     if (
       prior.sourceDigest !== version.digest ||
       prior.inputDigests.replay !== reportDigest ||
-      prior.bindingId !== bindingId
+      prior.bindingId !== bindingId ||
+      prior.metadata?.replaces !== replaces
     )
       invalid("Conflicting notebook result");
     return { attemptId, bindingId };
@@ -94,7 +104,13 @@ export function proposeNotebook(p: Project, versionId: string, runId: string, re
       seeds: {},
       knownNondeterminism: [],
     },
-    metadata: { versionId, runId, reference: version.capturedRunId, engine: environment.engine },
+    metadata: {
+      ...(replaces ? { replaces } : {}),
+      versionId,
+      runId,
+      reference: version.capturedRunId,
+      engine: environment.engine,
+    },
     primaryArtifactId: "outputs",
     artifacts: [
       {
@@ -119,7 +135,25 @@ export function proposeNotebook(p: Project, versionId: string, runId: string, re
     ],
   });
   // Stable subordinate requests also allow a retry after an interrupted commit.
-  if (!p.bindings.has(bindingId))
+  const binding = p.bindings.get(bindingId);
+  if (
+    predecessor &&
+    (!binding ||
+      binding.accepted !== replaces ||
+      (binding.target !== predecessor.attempt.inputRevision &&
+        !(
+          binding.target === target &&
+          p.events.some(
+            e =>
+              e.requestId === attemptId + "/target" &&
+              e.type === "BindingTargetChanged" &&
+              e.data.bindingId === bindingId &&
+              e.data.target === target,
+          )
+        )))
+  )
+    throw new ServiceError("CONFIG_CONFLICT", "Accepted notebook result changed");
+  if (!binding || (predecessor && binding.target !== target))
     p.commit({ type: "BindingTargetChanged", requestId: attemptId + "/target", data: { bindingId, target } });
   if (p.bindings.get(bindingId)?.target !== target)
     throw new ServiceError("CONFIG_CONFLICT", "Notebook target changed");

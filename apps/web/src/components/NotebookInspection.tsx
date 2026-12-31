@@ -443,6 +443,8 @@ function NotebookBatch({
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
   const [inventory, inventoryOf] = React.useState<{ trusted: boolean; profiles: NotebookEnvironment[] }>();
   const [generation, refresh] = React.useState(0);
+  const [targets, setTargets] = React.useState<{ id: string; label: string }[]>([]);
+  const [replaces, selectTarget] = React.useState("");
   const [candidate, setCandidate] = React.useState<string>();
   const [snapshot, setSnapshot] = React.useState("");
   const [captured, setCaptured] = React.useState<NotebookVersion>();
@@ -538,6 +540,36 @@ function NotebookBatch({
       clearTimeout(timer);
     };
   }, [versionId, running?.runId, selected]);
+  const eligibleRun = result?.snapshotCheck === "sameOutputs" ? result.runId : undefined;
+  React.useEffect(() => {
+    let live = true;
+    selectTarget("");
+    setTargets([]);
+    if (eligibleRun)
+      void send.current("project.inspect").then(
+        summary => {
+          if (live)
+            setTargets(
+              summary.attempts
+                .filter(
+                  a =>
+                    a.published &&
+                    a.freshness === "current" &&
+                    a.bindingId.startsWith("notebook.") &&
+                    a.id.startsWith("NB-") &&
+                    a.id !== "NB-" + eligibleRun,
+                )
+                .map(a => ({ id: a.id, label: a.primaryLabel ?? a.bindingId })),
+            );
+        },
+        () => {
+          if (live) fail(true);
+        },
+      );
+    return () => {
+      live = false;
+    };
+  }, [eligibleRun]);
   async function run(batch: number[], interactive = false, control?: WidgetControl) {
     if (!inventory?.trusted || profile?.state !== "installed") return;
     wait(true);
@@ -760,28 +792,50 @@ function NotebookBatch({
                 {t("notebook.proposed")} · {candidate}
               </p>
             ) : (
-              <button
-                data-testid="notebook-propose"
-                disabled={busy || !inventory?.trusted}
-                onClick={async () => {
-                  wait(true);
-                  fail(false);
-                  try {
-                    const proposal = await rpc("notebook.propose", {
-                      versionId,
-                      runId: result.runId,
-                      requestId: crypto.randomUUID(),
-                    });
-                    setCandidate(proposal.attemptId);
-                  } catch {
-                    fail(true);
-                  } finally {
-                    wait(false);
-                  }
-                }}
-              >
-                {t("notebook.propose")}
-              </button>
+              <>
+                {targets.length > 0 && (
+                  <label>
+                    {t("notebook.destination")}
+                    <select
+                      style={{ maxWidth: "100%" }}
+                      disabled={busy}
+                      value={replaces}
+                      onChange={e => selectTarget(e.target.value)}
+                    >
+                      <option value="">{t("notebook.independent")}</option>
+                      {targets.map(a => (
+                        <option key={a.id} value={a.id}>
+                          {a.label} · {a.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {replaces && <p role="alert">{t("notebook.replaceWarning")}</p>}
+                <button
+                  data-testid="notebook-propose"
+                  disabled={busy || !inventory?.trusted}
+                  onClick={async () => {
+                    wait(true);
+                    fail(false);
+                    try {
+                      const proposal = await rpc("notebook.propose", {
+                        replaces: replaces || undefined,
+                        versionId,
+                        runId: result.runId,
+                        requestId: crypto.randomUUID(),
+                      });
+                      setCandidate(proposal.attemptId);
+                    } catch {
+                      fail(true);
+                    } finally {
+                      wait(false);
+                    }
+                  }}
+                >
+                  {t(replaces ? "notebook.replace" : "notebook.propose")}
+                </button>
+              </>
             ))}
           {result.snapshotDifferences?.map(({ position, field, before, after }) => (
             <div key={position + field}>

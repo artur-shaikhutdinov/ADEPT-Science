@@ -221,7 +221,16 @@ export const projectsMethods = {
     errors: ["PROJECT_NOT_OPEN", "INVALID_REQUEST"],
   }),
   "notebook.propose": returns<{ attemptId: string; bindingId: string }>()({
-    params: z.strictObject({ projectId, versionId: z.uuid(), runId: z.uuid(), requestId: z.uuid() }),
+    params: z.strictObject({
+      projectId,
+      versionId: z.uuid(),
+      runId: z.uuid(),
+      requestId: z.uuid(),
+      replaces: z
+        .string()
+        .regex(/^NB-[a-f0-9-]{36}$/)
+        .optional(),
+    }),
     errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "INVALID_REQUEST", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
   }),
   "notebook.capture": returns<NotebookVersion>()({
