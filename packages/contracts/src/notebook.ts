@@ -146,13 +146,15 @@ export function editNotebook(
       c.outputs = [];
       c.execution_count = null;
       delete c.metadata.trusted;
+      delete c.metadata.execution;
     }
   }
   if (!changed && !added.length) return original.slice();
+  delete doc.metadata.adept_run;
   for (const { kind, id, source } of added)
     doc.cells.push({
       cell_type: kind,
-      id,
+      ...(doc.nbformat_minor >= 5 ? { id } : {}),
       source,
       metadata: {},
       ...(kind === "code" ? { execution_count: null, outputs: [] } : {}),
@@ -196,7 +198,7 @@ export function insertParameter(original: Uint8Array, after: number, control: Wi
   if (!Number.isSafeInteger(after) || doc.cells[after]?.cell_type !== "code") throw Error("Invalid widget position");
   doc.cells.splice(after + 1, 0, {
     cell_type: "code",
-    id,
+    ...(doc.nbformat_minor >= 5 ? { id } : {}),
     metadata: { tags: ["parameters"] },
     source: parameterSource(control),
     execution_count: null,
