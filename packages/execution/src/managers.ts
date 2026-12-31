@@ -32,6 +32,28 @@ export function managerArtifacts(target: string) {
     { name: "elan", file: "elan-" + suffix, sha256: elan, version: "v4.5.0", repo: "leanprover/elan" },
   ];
 }
+const apache = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4";
+const notices: Record<string, Record<string, string>> = {
+  "elan-v4.5.0": {
+    LICENSE: apache,
+    "LICENSE-APACHE": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90",
+    "LICENSE-MIT": "920d8685aa3276617133e07d67502148a619eb274b3bba58c9b45d718b687831",
+  },
+  "uv-0.14.0": {
+    "LICENSE-APACHE": apache,
+    "LICENSE-MIT": "1cc45f0d9906624c92d834f7890c75f1f6fc6e5216743a8a26cb089dd0ca72b3",
+  },
+};
+export async function verifyManagerNotices(root: string, target: string) {
+  for (const { name, version } of managerArtifacts(target)) {
+    const id = name + "-" + version;
+    if (!Object.hasOwn(notices, id)) throw Error("Missing manager license inventory: " + id);
+    for (const [file, expected] of Object.entries(notices[id])) {
+      if ((await fileDigest(path.join(root, id, file))) !== expected)
+        throw Error("Unexpected license file: " + id + "/" + file);
+    }
+  }
+}
 export async function prepareManager(
   dir: string,
   artifact: ReturnType<typeof managerArtifacts>[number],
