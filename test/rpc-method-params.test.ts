@@ -820,6 +820,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       /invalid/i,
     ],
   ],
+  "notebook.session": onlyProjectRows,
   "environment.list": onlyProjectRows,
   "notebook.history": onlyProjectRows,
   "notebook.read": ({ projectId }) => [

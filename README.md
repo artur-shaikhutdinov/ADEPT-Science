@@ -261,6 +261,8 @@ pnpm adept lean lake /path/to/project Check.lean lakefile.toml Model.lean
 
 List each required module explicitly with a relative path. The command stages the selected sources in a fresh sandbox with no network or existing `.lake` cache. The report includes the tool and source hashes, compiler diagnostics and elapsed time. A successful build alone does not certify a theorem.
 
+For exploratory Python, R and Julia sessions, start a kernel from the current cell. Subsequent cells can use its memory for up to three minutes. Executions record their predecessor and warn about changed input cells. Stop the kernel and run all cells cleanly to capture or propose a scientific result. The CLI equivalent is `adept notebook live PROJECT VERSION ENGINE CELL new`. Replace `new` with the previous run ID to continue. Inspect `adept notebook session PROJECT` and stop with `adept notebook cancel PROJECT LAST_RUN_ID`.
+
 After capturing a notebook run, execute every code cell of the saved copy in a clean kernel. When outputs and widget settings match exactly, submit the replay from the notebook panel or with `pnpm adept notebook propose PROJECT VERSION_ID RUN_ID`. The resulting V2 artifact contains the recorded outputs. A separate author decision is required before using it as an accepted manuscript source.
 
 ### CLI Inspection & Harness Probing

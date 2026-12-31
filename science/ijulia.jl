@@ -64,7 +64,17 @@ values_seen = IJulia.Kernel(profile; capture_stdout=false,capture_stderr=false,c
                 end
             end
             push!(rows,row)
-            row.status=="ok" || break
+            if isfile(joinpath(@__DIR__,"live"))
+                println("\nADEPT_CELL=",length(rows),":",IJulia.JSONX.json(row))
+                flush(stdout)
+                nextfile = joinpath(@__DIR__,"live-"*string(length(rows)+1)*".json")
+                while !isfile(nextfile)
+                    sleep(0.05)
+                end
+                push!(sources,IJulia.JSONX.parse(read(nextfile,String)))
+            else
+                row.status=="ok" || break
+            end
         end
         rows
     finally

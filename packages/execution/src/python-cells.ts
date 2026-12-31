@@ -1,3 +1,4 @@
+import type { LiveKernel } from "./live-kernel.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -81,6 +82,15 @@ try:
                 seen_controls[id(obj)]=props
                 controls.append(props)
         results.append({"message":msg,"status":reply["content"]["status"],"outputs":outputs,"controls":controls})
+        if (base/"live").is_file():
+            import time
+            print("\nADEPT_CELL="+str(len(results))+":"+json.dumps(results[-1]),file=sys.__stdout__,flush=True)
+            nxt=base/("live-"+str(len(results)+1)+".json")
+            while not nxt.is_file():
+                time.sleep(.05)
+            cells.append(json.loads(nxt.read_text(encoding="utf8")))
+            seen_controls.clear()
+            continue
         if results[-1]["status"]!="ok":
             break
 finally:
@@ -162,6 +172,7 @@ export async function runPythonCells(
   runtime: { dependencies: string; exe: string; python: string; executableDigest: string; environmentDigest?: string },
   sources: string[],
   signal?: AbortSignal,
+  live?: LiveKernel,
 ) {
   signal?.throwIfAborted();
   const { dependencies } = runtime;
@@ -198,7 +209,7 @@ export async function runPythonCells(
     const grant = normalizeSandboxGrant({
       requireOsSandbox: true,
       requiredControls: ["fs-ro-inputs", "fs-staging-only", "net-deny", "proc-tree-kill"],
-      timeoutMs: 60000,
+      timeoutMs: live ? 180000 : 60000,
       network: "deny",
       maxProcesses: 16,
       maxMemoryMiB: 1024,
@@ -223,7 +234,8 @@ export async function runPythonCells(
       digest(await fs.readFile(runtime.exe)) !== runtime.executableDigest
     )
       throw new KernelFault("kernelProfile", "Kernel environment changed");
-    const result = await executeSandboxedOnce(spec, grant, signal);
+    await live?.attach(attemptIn);
+    const result = await executeSandboxedOnce(spec, grant, signal, live?.chunk);
     const rows = checkedRows(result, result.stdout.toString("utf8"), sources);
     return {
       rows,

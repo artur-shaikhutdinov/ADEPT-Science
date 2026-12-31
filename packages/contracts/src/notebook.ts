@@ -224,7 +224,15 @@ export type NotebookEnvironment = {
   | { state: "installed"; profileDigest: string; executableDigest: string; planDigest?: string }
   | { state: "missing" | "invalid" }
 );
+export type KernelSession = {
+  kernelInstanceId: string;
+  lastRun: string;
+  notebookId: string;
+  engine: string;
+  profileDigest: string;
+};
 export const batchSchema = z.strictObject({
+  live: z.strictObject({ after: z.uuid().nullable(), control: widgetControl.optional() }).optional(),
   engine: z.enum(["python", "lean4", "julia", "r"]).optional(),
   profileDigest: z
     .string()
@@ -273,6 +281,7 @@ export type NotebookRun = NotebookBatch & {
   outcome: "running" | z.infer<typeof kernelExitSchema>["outcome"];
   reportDigest?: string;
   output?: string;
+  staleInputs?: number[];
   snapshotDifferences?: z.infer<typeof snapshotDifferences>;
   snapshotCheck?: z.infer<typeof snapshotCheck>;
   controls?: { position: number; widget: WidgetControl }[];

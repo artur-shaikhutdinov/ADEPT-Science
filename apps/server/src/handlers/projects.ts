@@ -4,7 +4,15 @@
 // and `project.rerunVerify` (science.ts).
 import { environmentManager } from "../environment-manager.ts";
 import { proposeNotebook } from "../notebook-result.ts";
-import { environments, notebookRun, notebookRuns, cancelKernel, startBatch, captureRun } from "../kernel.ts";
+import {
+  kernelSession,
+  environments,
+  notebookRun,
+  notebookRuns,
+  cancelKernel,
+  startBatch,
+  captureRun,
+} from "../kernel.ts";
 import * as books from "../notebooks.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -124,6 +132,7 @@ export function projectsHandlers(host: ProjectsHost) {
           if (!host.requireProject(projectId).trusted)
             throw new ServiceError("UNAUTHORIZED", "Trusted project required");
         }),
+      "notebook.session": ({ projectId }) => kernelSession(host.requireProject(projectId).project),
       "environment.list": async ({ projectId }) => {
         const rt = host.requireProject(projectId);
         return { trusted: rt.trusted, profiles: await environments(host.getHostDir()) };

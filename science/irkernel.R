@@ -65,10 +65,19 @@ execute <- function(sources) {
     list(message=id,status=reply$content$status,outputs=result)
   }
   rows <- list()
-  for (source in sources) {
+  input <- Sys.getenv("ADEPT_INPUT_DIR")
+  live <- file.exists(file.path(input,"live"))
+  while (length(rows)<length(sources)) {
+    source <- sources[[length(rows)+1]]
     row <- run(source)
     rows[[length(rows)+1]] <- row
-    if (!identical(row$status,"ok")) break
+    if (live) {
+      cat("\nADEPT_CELL=",length(rows),":",jsonlite::toJSON(row,auto_unbox=TRUE,null="null",digits=NA),"\n",sep="")
+      flush(stdout())
+      nextFile <- file.path(input,paste0("live-",length(rows)+1,".json"))
+      while (!file.exists(nextFile)) Sys.sleep(0.05)
+      sources <- c(sources,jsonlite::fromJSON(nextFile))
+    } else if (!identical(row$status,"ok")) break
   }
   rows
 }

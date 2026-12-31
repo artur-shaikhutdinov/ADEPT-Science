@@ -887,9 +887,10 @@ async function runCommand(cmd: string, args: string[]) {
         if (!root)
           throw new ServiceError(
             "INVALID_REQUEST",
-            "adept notebook import|export|history|run|runs|result|capture|propose|cancel PROJECT ...",
+            "adept notebook import|export|history|run|live|session|runs|result|capture|propose|cancel PROJECT ...",
           );
         const { projectId } = await openProject(client, root);
+        if (action === "session" && !versionId) return await client.request("notebook.session", { projectId });
         if (action === "history" && !versionId) return await client.request("notebook.history", { projectId });
         if (action === "cancel" && versionId && !option)
           return await client.request("notebook.cancel", { projectId, runId: versionId });
@@ -913,11 +914,11 @@ async function runCommand(cmd: string, args: string[]) {
         if (action === "result" && versionId && option && !rest.length)
           return await client.request("notebook.result", { projectId, versionId, runId: option });
         if (
-          action === "run" &&
+          (action === "run" || (action === "live" && option !== "lean4" && rest.length === 2)) &&
           versionId &&
           (option === "python" || option === "lean4" || option === "r" || option === "julia") &&
           rest.length &&
-          rest.every(v => /^[1-9][0-9]*$/.test(v))
+          (action === "live" ? rest.slice(0, 1) : rest).every(v => /^[1-9][0-9]*$/.test(v))
         ) {
           const inventory = await client.request("environment.list", { projectId });
           if (!inventory.trusted)
@@ -930,7 +931,9 @@ async function runCommand(cmd: string, args: string[]) {
             projectId,
             versionId,
             engine: option,
-            positions: rest.map(n => Number(n) - 1),
+            ...(action === "live"
+              ? { live: { after: rest[1] === "new" ? null : rest[1] }, positions: [Number(rest[0]) - 1] }
+              : { positions: rest.map(n => Number(n) - 1) }),
             requestId: randomUUID(),
           });
         }

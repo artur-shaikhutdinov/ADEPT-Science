@@ -119,6 +119,7 @@ export function executeSandboxedOnce<T extends ScriptRuntime | "lean" | "julia" 
   spec: SandboxSpawnSpec & { runtimeInfo: { runtime: T; exe: string; version: string } },
   grant: SandboxGrant,
   signal?: AbortSignal,
+  observeStdout?: (bytes: Buffer) => void,
 ) {
   signal?.throwIfAborted();
   return new Promise<Omit<SandboxedScriptRunResult, "runtimeInfo"> & { runtimeInfo: typeof spec.runtimeInfo }>(
@@ -200,6 +201,7 @@ export function executeSandboxedOnce<T extends ScriptRuntime | "lean" | "julia" 
           return;
         }
         target.push(chunk);
+        if (target === stdoutChunks) observeStdout?.(chunk);
       };
 
       child.stdout?.on("data", (c: Buffer) => onChunk(stdoutChunks, c));

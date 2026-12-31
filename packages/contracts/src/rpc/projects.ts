@@ -200,6 +200,10 @@ export const projectsMethods = {
     params: z.strictObject({ projectId, command: environmentCommand }),
     errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "INVALID_REQUEST", "CONFIG_CONFLICT"],
   }),
+  "notebook.session": returns<import("../notebook.ts").KernelSession | null>()({
+    params: z.strictObject({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
   "environment.list": returns<{ trusted: boolean; profiles: NotebookEnvironment[] }>()({
     params: z.strictObject({ projectId }),
     errors: ["PROJECT_NOT_OPEN"],

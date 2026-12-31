@@ -1,3 +1,4 @@
+import type { LiveKernel } from "./live-kernel.ts";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -150,6 +151,7 @@ export async function runNativeCells(
   sources: string[],
   signal?: AbortSignal,
   diagnoseControl = false,
+  live?: LiveKernel,
 ) {
   signal?.throwIfAborted();
 
@@ -230,7 +232,8 @@ export async function runNativeCells(
       spec.args.splice(2, 0, "/usr/bin/env", "DYLD_LIBRARY_PATH=" + env.LD_LIBRARY_PATH);
     }
     signal?.throwIfAborted();
-    const result = await executeSandboxedOnce(spec, grant, signal);
+    await live?.attach(attemptIn);
+    const result = await executeSandboxedOnce(spec, grant, signal, live?.chunk);
     if (diagnoseControl && result.exitCode !== 0 && process.env.GITHUB_ACTIONS === "true") {
       const detail = result.stderr.toString("utf8").replaceAll(dir, "<stage>").replaceAll(host, "<host>").slice(-1600);
       console.error("Native setup diagnostic", engine, JSON.stringify(detail));

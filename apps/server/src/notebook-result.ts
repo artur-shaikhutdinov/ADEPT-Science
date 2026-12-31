@@ -19,7 +19,7 @@ function invalid(message: string): never {
 function evidence(p: Project, versionId: string, runId: string) {
   const version = history(p).find(v => v.eventId === versionId);
   const run = notebookRun(p, versionId, runId);
-  if (!version?.capturedRunId || !run.reportDigest || run.outcome !== "completed" || !run.profileDigest)
+  if (run.live || !version?.capturedRunId || !run.reportDigest || run.outcome !== "completed" || !run.profileDigest)
     invalid("A pinned, complete replay of a captured notebook is required");
   const cells = inspectNotebook(p.bytes(version.digest)).cells;
   const report = JSON.parse(p.bytes(run.reportDigest).toString("utf8"));

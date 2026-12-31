@@ -520,11 +520,25 @@ try {
           await win.state(s => s.environmentPackages?.includes("IJulia 1.34.5"), "Review Julia without installing");
         }
         await win.run("click", "environment-manager");
+        if (engine === "r") {
+          const state = await win.state(s => s.notebookPrevious || s.notebookInteractive, "Current notebook cell");
+          if (state.notebookPrevious) await win.run("click", "notebook-prev");
+          await win.state(s => s.notebookInteractive, "Start R session");
+          await win.run("click", "notebook-memory");
+          await win.state(
+            s => s.notebookMemory && s.notebookExploratory && s.notebookResult?.includes("[1] 42"),
+            "Exploratory R output",
+            { ms: 180000 },
+          );
+          await win.run("click", "notebook-stop-memory");
+          await win.state(s => !s.notebookMemory && s.notebookRunnable, "Ready after clearing memory");
+        }
         await win.run("click", "notebook-run-all");
         const result = await win.state(
           s =>
             s.notebookFault ||
             (s.notebookRunnable &&
+              !s.notebookExploratory &&
               s.notebookResult?.includes(engine === "r" ? "[1] 42" : "42") &&
               !s.notebookResult?.includes("result=42") &&
               (engine !== "julia" || !s.notebookResult.includes("[1] 42"))),

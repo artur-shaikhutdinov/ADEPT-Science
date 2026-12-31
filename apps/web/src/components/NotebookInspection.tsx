@@ -1,4 +1,4 @@
-import type { NotebookRun, NotebookEnvironment } from "../../../../packages/contracts/src/browser.ts";
+import type { KernelSession, NotebookRun, NotebookEnvironment } from "../../../../packages/contracts/src/browser.ts";
 import { NotebookEnvironmentManager } from "./NotebookEnvironmentManager.tsx";
 import { Plot } from "./ScientificPlot/Plot.tsx";
 import { useTranslate } from "../hooks/useTranslate.ts";
@@ -301,6 +301,7 @@ export function NotebookInspection({
           key={view.saved.eventId}
           rpc={rpc}
           locale={locale}
+          notebookId={view.saved.notebookId}
           versionId={view.saved.eventId}
           positions={view.book.cells.filter(c => c.kind === "code").map(c => c.index)}
           current={position}
@@ -319,6 +320,7 @@ export function NotebookInspection({
                 <button
                   aria-label={t("notebook.prev")}
                   disabled={busy || editing !== undefined || position === 0}
+                  data-testid="notebook-prev"
                   onClick={() => setPosition(position - 1)}
                 >
                   ‹
@@ -416,6 +418,7 @@ export function NotebookInspection({
 }
 
 function NotebookBatch({
+  notebookId,
   projectId,
   onPosition,
   onInsert,
@@ -429,6 +432,7 @@ function NotebookBatch({
   projectId: string | null;
   rpc: Send;
   locale: Locale;
+  notebookId: string;
   versionId: string;
   positions: number[];
   current: number;
@@ -515,7 +519,26 @@ function NotebookBatch({
       clearTimeout(timer);
     };
   }, [selected, versionId]);
-  async function run(batch: number[]) {
+  const [session, sessionOf] = React.useState<KernelSession | null>();
+  React.useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function check() {
+      try {
+        const info = await send.current("notebook.session");
+        if (live) sessionOf(info);
+      } catch {
+        if (live) sessionOf(undefined);
+      }
+      if (live) timer = setTimeout(() => void check(), 1500);
+    }
+    void check();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [versionId, running?.runId, selected]);
+  async function run(batch: number[], interactive = false, control?: WidgetControl) {
     if (!inventory?.trusted || profile?.state !== "installed") return;
     wait(true);
     fail(false);
@@ -526,6 +549,7 @@ function NotebookBatch({
         profileDigest: profile.profileDigest,
         requestId: crypto.randomUUID(),
         positions: batch,
+        ...(interactive ? { live: { after: session?.lastRun ?? null, ...(control ? { control } : {}) } } : {}),
       });
       setRows(old => [item, ...old]);
       setSelected(item.runId);
@@ -607,8 +631,42 @@ function NotebookBatch({
           )}
         </div>
       )}
+      {session && (
+        <div role="status">
+          <p>
+            {t("notebook.memoryActive")} · {session.engine} · {session.kernelInstanceId.slice(0, 8)}
+          </p>
+          <button
+            disabled={!!running}
+            data-testid="notebook-stop-memory"
+            onClick={() => void rpc("notebook.cancel", { runId: session.lastRun }).catch(() => fail(true))}
+          >
+            {t("notebook.stopMemory")}
+          </button>
+        </div>
+      )}
+      {engine !== "lean4" && (
+        <button
+          data-testid="notebook-memory"
+          disabled={
+            session === undefined ||
+            busy ||
+            !!running ||
+            !inventory?.trusted ||
+            profile?.state !== "installed" ||
+            !positions.includes(current) ||
+            (!!session &&
+              (session.notebookId !== notebookId ||
+                session.engine !== engine ||
+                session.profileDigest !== profile.profileDigest))
+          }
+          onClick={() => void run([current], true)}
+        >
+          {t(session ? "notebook.continueMemory" : "notebook.startMemory")}
+        </button>
+      )}
       <fieldset
-        disabled={busy || !!running || !inventory?.trusted || profile?.state !== "installed"}
+        disabled={!!session || busy || !!running || !inventory?.trusted || profile?.state !== "installed"}
         style={{ border: 0, padding: 0, minWidth: 0 }}
       >
         <button disabled={!positions.includes(current)} onClick={() => void run([current])}>
@@ -651,7 +709,24 @@ function NotebookBatch({
       )}
       {past && (
         <section style={{ overflowWrap: "anywhere" }}>
-          <p>{t("notebook.finishedSession")}</p>
+          {past.live ? (
+            <>
+              <p data-testid="notebook-exploratory">{t("notebook.exploratory")}</p>
+              {past.live.after && (
+                <p>
+                  {t("notebook.predecessor")} · {past.live.after}
+                </p>
+              )}
+              {!!past.staleInputs?.length && (
+                <p role="alert">
+                  {t("notebook.staleInputs")} · {past.staleInputs.map(i => i + 1).join(", ")}
+                </p>
+              )}
+              {!session && <p>{t("notebook.finishedSession")}</p>}
+            </>
+          ) : (
+            <p>{t("notebook.finishedSession")}</p>
+          )}
           <details>
             <summary>
               {t("notebook.executionOrder")} · {past.positions.length}
@@ -663,7 +738,7 @@ function NotebookBatch({
           {sameEngine && past.profileDigest && !sameProfile && inventory && (
             <p role="status">{t("notebook.kernelProfile")}</p>
           )}
-          {sameEngine && sameProfile && (
+          {!past.live && !session && sameEngine && sameProfile && (
             <button disabled={busy || !!running || !inventory?.trusted} onClick={() => void run(past.positions)}>
               {t("notebook.repeatBatch")}
             </button>
@@ -723,6 +798,7 @@ function NotebookBatch({
         </>
       )}
       {result?.runId === selected &&
+        !result?.live &&
         result?.reportDigest &&
         (captured?.capturedRunId === selected ? (
           <p role="status">{captured?.name}</p>
@@ -762,7 +838,18 @@ function NotebookBatch({
         ))}
       {result?.runId === selected &&
         result?.controls?.map(({ position, widget }, i) => (
-          <Parameter key={selected + ":" + i} locale={locale} widget={widget} position={position} apply={onInsert} />
+          <Parameter
+            key={selected + ":" + i}
+            locale={locale}
+            widget={widget}
+            position={position}
+            apply={onInsert}
+            update={
+              session?.lastRun === selected && engine === "python" && !running && !busy && inventory?.trusted
+                ? control => void run([position], true, control)
+                : undefined
+            }
+          />
         ))}
       {result?.runId === selected && result?.output && (
         <pre
@@ -777,6 +864,7 @@ function NotebookBatch({
 }
 
 function Parameter({
+  update,
   widget,
   locale,
   position,
@@ -785,6 +873,7 @@ function Parameter({
   widget: WidgetControl;
   locale: Locale;
   position: number;
+  update?: (control: WidgetControl) => void;
   apply: (position: number, w: WidgetControl) => void;
 }) {
   const t = useTranslate(locale);
@@ -810,6 +899,7 @@ function Parameter({
         )}
       </label>
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{parameterSource(setting)}</pre>
+      {update && <button onClick={() => update(setting)}>{t("notebook.applyLive")}</button>}
       <p>{t("notebook.parameterHint")}</p>
       <button onClick={() => apply(position, setting)}>
         {t("notebook.addParameter")} {position + 1}

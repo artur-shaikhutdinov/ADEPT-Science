@@ -1,3 +1,5 @@
+import { LiveKernel } from "../../../packages/execution/src/live-kernel.ts";
+import type { KernelSession } from "../../../packages/contracts/src/index.ts";
 import { nativeEnvironment, nativeProfile, runNativeCells } from "../../../packages/execution/src/native-cells.ts";
 import path from "node:path";
 import fs from "node:fs";
@@ -18,6 +20,7 @@ import {
   snapshotCheck,
   snapshotDifferences,
   widgetControl,
+  parameterSource,
   type NotebookRun,
   type NotebookEnvironment,
   appFile,
@@ -29,7 +32,19 @@ import { history } from "./notebooks.ts";
 
 type Active = { controller: AbortController; runId: string; finished: Promise<void>; detached: boolean };
 const runs = new WeakMap<Project, Active>();
-export const kernelBusy = (p: Project) => runs.has(p);
+type Memory = {
+  session: KernelSession;
+  channel: LiveKernel;
+  controller: AbortController;
+  finished: Promise<void>;
+  revisions: { position: number; revision: string; id?: string }[];
+};
+const memories = new WeakMap<Project, Memory>();
+export function kernelSession(p: Project) {
+  const m = memories.get(p);
+  return m ? { ...m.session } : null;
+}
+export const kernelBusy = (p: Project) => runs.has(p) || memories.has(p);
 export function notebookRuns(p: Project, versionId: string): NotebookRun[] {
   const results = new Map<string, NotebookRun>();
   for (const e of p.events) {
@@ -54,7 +69,7 @@ export function captureRun(p: Project, versionId: string, runId: string, request
   const run = notebookRuns(p, versionId).find(r => r.runId === runId);
   const versions = history(p);
   const version = versions.find(v => v.eventId === versionId);
-  if (!version || !run?.reportDigest || !["failed", "completed"].includes(run.outcome))
+  if (!version || run?.live || !run?.reportDigest || !["failed", "completed"].includes(run.outcome))
     throw new ServiceError("INVALID_REQUEST", "No recorded outputs for this revision");
   const previous = p.events.find(e => e.requestId === requestId);
   if (previous) {
@@ -127,6 +142,8 @@ export function notebookRun(p: Project, versionId: string, runId: string) {
         }
       }
     }
+    if (run.live && Array.isArray(report.staleInputs))
+      run.staleInputs = report.staleInputs.filter(Number.isSafeInteger).slice(0, 1024);
     if (report.snapshotCheck) run.snapshotCheck = snapshotCheck.parse(report.snapshotCheck);
     if (report.snapshotDifferences) run.snapshotDifferences = snapshotDifferences.parse(report.snapshotDifferences);
     if (typeof report.text === "string") run.output = report.text.slice(0, 65536);
@@ -139,19 +156,26 @@ export async function waitForBatch(p: Project, runId: string) {
 }
 export function cancelKernel(p: Project, runId: string) {
   const job = runs.get(p);
-  if (!job || job.runId !== runId) return false;
+  if (!job || job.runId !== runId) {
+    const memory = memories.get(p);
+    if (job || memory?.session.lastRun !== runId) return false;
+    memory.controller.abort();
+    return true;
+  }
   job.controller.abort();
   return true;
 }
 export async function stopKernel(p: Project, deadline: number) {
   const job = runs.get(p);
-  if (!job) return;
-  job.controller.abort();
+  const memory = memories.get(p);
+  memory?.controller.abort();
+  if (!job && !memory) return;
+  job?.controller.abort();
   await Promise.race([
-    job.finished,
+    Promise.all([job?.finished, memory?.finished]),
     new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - performance.now())).unref()),
   ]);
-  job.detached = true;
+  if (job) job.detached = true;
 }
 function pythonPin(profile: ReturnType<typeof kernelProfile>) {
   return digest(canonical([profile.python, profile.executableDigest, profile.environmentDigest, profile.lockDigest]));
@@ -277,11 +301,41 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
   const version = history(p).find(v => v.eventId === batch.versionId);
   if (!version || p.objectByteLength(version.digest) !== version.size)
     throw new ServiceError("CONFIG_CONFLICT", "Unknown notebook revision");
+  const previous = memories.get(p);
+  if (batch.live && (!batch.engine || batch.engine === "lean4" || batch.positions.length !== 1 || !batch.profileDigest))
+    throw new ServiceError("INVALID_REQUEST", "Live execution requires one cell and a pinned Jupyter kernel");
+  if (
+    previous
+      ? !batch.live ||
+        previous.controller.signal.aborted ||
+        previous.session.notebookId !== version.notebookId ||
+        previous.session.engine !== batch.engine ||
+        previous.session.profileDigest !== batch.profileDigest ||
+        batch.live.after !== previous.session.lastRun
+      : batch.live?.after
+  )
+    throw new ServiceError("CONFIG_CONFLICT", "Kernel session changed or must be stopped");
+  const channel = previous?.channel ?? (batch.live ? new LiveKernel() : undefined);
   const { cells } = inspectNotebook(p.bytes(version.digest));
   const sources = batch.positions.map(i => {
     if (cells[i]?.kind !== "code") throw new ServiceError("INVALID_REQUEST", "Expected a code cell");
     return cells[i].source;
   });
+  const parameter = batch.live?.control;
+  if (parameter) {
+    const after = batch.live?.after;
+    if (!after || batch.engine !== "python") throw new ServiceError("INVALID_REQUEST", "Expected live Python widget");
+    const last = notebookRun(p, batch.versionId, after);
+    if (
+      last.outcome !== "completed" ||
+      !last.controls?.some(
+        ({ position, widget }) =>
+          position === batch.positions[0] && canonical({ ...widget, value: parameter.value }) === canonical(parameter),
+      )
+    )
+      throw new ServiceError("INVALID_REQUEST", "Unknown widget for this kernel");
+    sources[0] = parameterSource(parameter);
+  }
   let execute: (
     signal: AbortSignal,
   ) => ReturnType<typeof runPythonCells> | ReturnType<typeof runLeanCells> | ReturnType<typeof runNativeCells>;
@@ -305,26 +359,81 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
     execute = async signal => {
       const { profile, source, profileDigest, program } = await nativeProfile(hostDir, engine);
       requireProfile(batch, profileDigest);
-      return runNativeCells(hostDir, engine, source, profile, program, sources, signal);
+      return runNativeCells(hostDir, engine, source, profile, program, sources, signal, false, channel);
     };
   } else
     try {
       const runtime = kernelProfile(hostDir);
       requireProfile(batch, pythonPin(runtime));
-      execute = signal => runPythonCells(hostDir, runtime, sources, signal);
+      execute = signal => runPythonCells(hostDir, runtime, sources, signal, channel);
     } catch (e) {
       if (e instanceof ServiceError) throw e;
       throw new ServiceError("INVALID_REQUEST", "Missing or invalid ipykernel environment");
     }
   const runId = p.commit({ type: "NotebookBatchStarted", requestId, data: batch }).eventId;
-  const job: Active = { runId, controller: new AbortController(), finished: Promise.resolve(), detached: false };
+  const job: Active = {
+    runId,
+    controller: previous?.controller ?? new AbortController(),
+    finished: Promise.resolve(),
+    detached: false,
+  };
   runs.set(p, job);
   job.finished = (async () => {
     let fault: NotebookRun["fault"];
     let outcome: NotebookRun["outcome"] = "failed";
     let reportDigest: string | undefined;
     try {
-      const result = await execute(job.controller.signal);
+      const memory: Memory | undefined = channel
+        ? (previous ?? {
+            channel,
+            controller: job.controller,
+            finished: Promise.resolve(),
+            revisions: [],
+            session: {
+              kernelInstanceId: runId,
+              lastRun: runId,
+              engine: batch.engine!,
+              profileDigest: batch.profileDigest!,
+              notebookId: version.notebookId,
+            },
+          })
+        : undefined;
+      if (memory) {
+        memory.session.lastRun = runId;
+        memories.set(p, memory);
+        if (!previous)
+          memory.finished = execute(job.controller.signal)
+            .then(
+              () => memory.channel.close(Error("Kernel exited")),
+              err => memory.channel.close(err),
+            )
+            .finally(() => {
+              if (memories.get(p) === memory) memories.delete(p);
+            });
+      }
+      const staleInputs = memory
+        ? [
+            ...new Set(
+              memory.revisions
+                .filter(
+                  r =>
+                    cells[r.position]?.kind !== "code" ||
+                    cells[r.position].id !== r.id ||
+                    digest(cells[r.position].source) !== r.revision,
+                )
+                .map(r => r.position),
+            ),
+          ]
+        : [];
+      const result = memory
+        ? { rows: notebookRows.parse([await memory.channel.request(sources[0], job.controller.signal)]), staleInputs }
+        : await execute(job.controller.signal);
+      if (!parameter)
+        memory?.revisions.push({
+          position: batch.positions[0],
+          id: cells[batch.positions[0]].id,
+          revision: digest(sources[0]),
+        });
       if (job.detached) return;
       job.controller.signal.throwIfAborted();
       const text = result.rows
@@ -348,20 +457,26 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
       const trace = result.rows.map((r, i) => ({
         executionId: runId + "/" + i,
         epoch: runId,
-        kernelInstanceId: runId,
-        cell: cells[batch.positions[i]].id ?? batch.versionId + "/" + batch.positions[i],
+        kernelInstanceId: memory?.session.kernelInstanceId ?? runId,
+        cell: parameter
+          ? "widget/" + parameter.variable
+          : (cells[batch.positions[i]].id ?? batch.versionId + "/" + batch.positions[i]),
         revision: digest(sources[i]),
         dependencyKind: "conservative",
-        predecessors: i ? [runId + "/" + (i - 1)] : [],
+        predecessors: i ? [runId + "/" + (i - 1)] : batch.live?.after ? [batch.live.after + "/0"] : [],
         message: r.message,
       }));
-      const comparison = version.capturedRunId ? compareCapture(p, version.capturedRunId, cells, batch, result) : {};
+      const comparison =
+        version.capturedRunId && "environmentDigest" in result
+          ? compareCapture(p, version.capturedRunId, cells, batch, result)
+          : {};
       reportDigest = p.json({ ...result, ...comparison, trace, text: text.slice(0, 65536) });
       outcome = result.rows.every(r => r.status === "ok") ? "completed" : "failed";
     } catch (e) {
       if (job.detached) return;
       if (job.controller.signal.aborted) outcome = "cancelled";
       else {
+        if (channel) job.controller.abort();
         fault =
           e instanceof KernelFault
             ? e.code
