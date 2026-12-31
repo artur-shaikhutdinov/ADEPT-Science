@@ -152,6 +152,7 @@ export async function runNativeCells(
   signal?: AbortSignal,
   diagnoseControl = false,
   live?: LiveKernel,
+  collectBuild?: (tmp: string) => Promise<void>,
 ) {
   signal?.throwIfAborted();
 
@@ -240,6 +241,8 @@ export async function runNativeCells(
     }
     const line = result.stdout.toString().trimEnd().split("\n").at(-1);
     const rows = checkedRows(result, line?.startsWith("ADEPT_ROWS=") ? line.slice(11) : "", sources);
+    if (collectBuild && rows.length === sources.length && rows.every(r => r.status === "ok"))
+      await collectBuild(attemptTmp);
     return {
       rows,
       environmentDigest,
@@ -371,6 +374,7 @@ export async function registerNative(
   stageOnly = false,
   planDigest?: string,
   signal?: AbortSignal,
+  extra?: { baseDigest: string; packageName: string; directory: string; receipt: object },
 ) {
   signal?.throwIfAborted();
   const target = home(host, engine);
@@ -395,6 +399,18 @@ export async function registerNative(
     } else
       for (const n of windows ? ["lib/R", "Library/bin", "share/zoneinfo"] : ["lib", "share/zoneinfo"])
         await copy(root, n);
+    if (extra) {
+      if (
+        engine !== "r" ||
+        !/^[A-Za-z][A-Za-z0-9.]*$/.test(extra.packageName) ||
+        (await stage(source, undefined, signal)) !== extra.baseDigest
+      )
+        throw Error("R base environment changed");
+      const library = path.join(source, "lib/R/library", extra.packageName);
+      await fs.mkdir(library);
+      await stage(extra.directory, library, signal);
+      await fs.writeFile(path.join(tmp, "build.json"), JSON.stringify(extra.receipt), { flag: "wx" });
+    }
     const profile = {
       version: "probe",
       ...(planDigest ? { planDigest: hash.parse(planDigest) } : {}),

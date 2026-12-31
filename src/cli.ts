@@ -1,6 +1,7 @@
 import { prepareJulia } from "../packages/execution/src/julia-install.ts";
 import { prepareR } from "../packages/execution/src/r-install.ts";
 import { registerNative, nativeDiff, nativeVersions, restoreNative } from "../packages/execution/src/native-cells.ts";
+import { prepareRSource } from "../packages/execution/src/r-source.ts";
 import { installKernel } from "../packages/execution/src/kernel-install.ts";
 import { skillPortability } from "../packages/domain/src/skill-selection.ts";
 import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
@@ -220,13 +221,15 @@ function readOptions(cmd: string, args: string[]): Record<string, unknown> {
 
 async function runCommand(cmd: string, args: string[]) {
   if (cmd === "environment" && (args[1] === "r" || args[1] === "julia")) {
-    if ((args[0] === "plan" && args.length === 2) || (args[0] === "install" && args.length === 3)) {
+    const sourceBuild = args[1] === "r" && args[0] === "source" && (args.length === 3 || args.length === 4);
+    if (sourceBuild || (args[0] === "plan" && args.length === 2) || (args[0] === "install" && args.length === 3)) {
       const prepare = args[1] === "r" ? prepareR : prepareJulia;
       const controller = new AbortController();
       const cancel = () => controller.abort();
       process.once("SIGINT", cancel);
       process.once("SIGTERM", cancel);
       try {
+        if (sourceBuild) return await prepareRSource(resolveHostDir(), args[2], args[3], controller.signal);
         return await prepare(resolveHostDir(), args[2], controller.signal);
       } finally {
         process.off("SIGINT", cancel);
