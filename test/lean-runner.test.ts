@@ -57,6 +57,21 @@ test(
       assert.equal(pass.status, "unchecked");
       assert.equal(pass.rows[1].status, "ok");
       assert.match(pass.rows[1].outputs[0].text, /^1:.*42/);
+      if (process.platform === "win32") {
+        // Lake uses IO.Process.output without input. Compare a pipe to the Windows null device.
+        const probe = await cells([
+          `#eval show IO Unit from do
+  for input in [some "", none] do
+    try
+      let out ← IO.Process.output { cmd := (← IO.appPath).toString, args := #["--version"] } input
+      IO.println s!"piped={input.isSome} exit={out.exitCode}"
+    catch e =>
+      IO.println s!"piped={input.isSome} {e}"`,
+        ]);
+        const diagnostic = probe.rows[0].outputs.map(o => o.text).join(" ");
+        console.log("Lean subprocess control", diagnostic);
+        assert.match(diagnostic, /piped=true exit=0/);
+      }
       const broken = await cells(["def n : Nat := 40", "theorem bad : n = 1 := rfl"]);
       assert.equal(broken.rows[1].status, "error");
       assert.match(broken.rows[1].outputs[0].text, /^1:/);
