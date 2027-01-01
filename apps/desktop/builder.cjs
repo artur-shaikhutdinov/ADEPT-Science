@@ -19,7 +19,7 @@ module.exports = {
         : path.join(appOutDir, "resources");
     const dir = path.join(resources, "app", "science", "managers");
     const target = electronPlatformName + "-" + cpu;
-    await verifyManagerNotices(path.join(resources, "app", "science", "manager-notices"), target);
+    await verifyManagerNotices(path.join(resources, "app", "science", "manager-licenses"), target);
     for (const artifact of managerArtifacts(target)) await prepareManager(dir, artifact);
   },
   appId: "science.adept.desktop",

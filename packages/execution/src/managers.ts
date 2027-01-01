@@ -49,7 +49,7 @@ export async function verifyManagerNotices(root: string, target: string) {
     const id = name + "-" + version;
     if (!Object.hasOwn(notices, id)) throw Error("Missing manager license inventory: " + id);
     for (const [file, expected] of Object.entries(notices[id])) {
-      if ((await fileDigest(path.join(root, id, file))) !== expected)
+      if ((await fileDigest(path.join(root, name + "-" + file + ".txt"))) !== expected)
         throw Error("Unexpected license file: " + id + "/" + file);
     }
   }

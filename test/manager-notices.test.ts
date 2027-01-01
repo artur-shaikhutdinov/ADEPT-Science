@@ -7,10 +7,10 @@ import { verifyManagerNotices } from "../packages/execution/src/managers.ts";
 test("Desktop checks pinned uv and elan notices on every target before packaging", async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "manager-notices-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  await fs.cp("science/manager-notices", root, { recursive: true });
+  await fs.cp("science/manager-licenses", root, { recursive: true });
   for (const target of ["win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"])
     await verifyManagerNotices(root, target);
-  const file = path.join(root, "uv-0.14.0", "LICENSE-MIT");
+  const file = path.join(root, "uv-LICENSE-MIT.txt");
   await fs.appendFile(file, "?");
   await assert.rejects(verifyManagerNotices(root, "win32-x64"), /Unexpected license/);
   await fs.unlink(file);
