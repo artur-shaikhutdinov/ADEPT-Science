@@ -93,8 +93,7 @@ export function assertRequiredControls(grant: SandboxGrant, report: SandboxRepor
   }
 }
 
-export function prepareSandboxSpawn(opts: {
-  runtime: ScriptRuntime;
+type RuntimeOptions = {
   entrypointLogical: string;
   scriptArgs: string[];
   attemptDir: string;
@@ -105,8 +104,47 @@ export function prepareSandboxSpawn(opts: {
   extraEnv?: Record<string, string>;
   /** Names the Linux resource scope (the attempt ID). */
   attemptTag?: string;
-}): SandboxSpawnSpec & { runtimeInfo: { runtime: ScriptRuntime; exe: string; version: string } } {
-  const rt = resolveRuntime(opts.runtime);
+};
+
+export function prepareSandboxSpawn(opts: RuntimeOptions & { runtime: ScriptRuntime }) {
+  return prepareRuntime(opts, resolveRuntime(opts.runtime));
+}
+
+// Use the frozen dependency snapshot in the input directory, never system site-packages.
+export function prepareKernelSandbox(opts: RuntimeOptions, exe: string, version: string) {
+  if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw Error("Kernel isolation required");
+  return prepareRuntime(
+    { ...opts, runtime: "python" as const },
+    { exe, version, baseArgs: ["-S", "-s", "-X", "utf8", "-u"] },
+  );
+}
+
+// Internal only. Never expose executable paths on the script RPC.
+export function prepareLeanSandbox(opts: RuntimeOptions, exe: string, version: string) {
+  if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw new Error("Lean requires isolation");
+  return prepareRuntime({ ...opts, runtime: "lean" as const }, { exe, version, baseArgs: ["--json", "-j1"] });
+}
+
+export function prepareLakeSandbox(opts: RuntimeOptions, exe: string, version: string, windowsCompiler?: string) {
+  if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw Error("Lake requires isolation");
+  return prepareRuntime(
+    { ...opts, runtime: "lean" as const },
+    { exe, version, baseArgs: windowsCompiler ? ["env", windowsCompiler, "-j1", "--run"] : ["lean"] },
+  );
+}
+
+export function prepareNativeKernelSandbox(opts: RuntimeOptions, runtime: "r" | "julia", exe: string, version: string) {
+  if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw Error("Kernel isolation required");
+  const baseArgs =
+    runtime === "julia"
+      ? ["--startup-file=no", "--compiled-modules=no", "--compile=min"]
+      : ["--vanilla", "--no-echo", "-f"];
+  return prepareRuntime({ ...opts, runtime }, { exe, version, baseArgs });
+}
+function prepareRuntime<T extends ScriptRuntime | "lean" | "r" | "julia">(
+  opts: RuntimeOptions & { runtime: T },
+  rt: ReturnType<typeof resolveRuntime>,
+): SandboxSpawnSpec & { runtimeInfo: { runtime: T; exe: string; version: string } } {
   const env: Record<string, string> = {
     ...buildScrubbedEnv(opts.grant),
     ...(opts.extraEnv ?? {}),

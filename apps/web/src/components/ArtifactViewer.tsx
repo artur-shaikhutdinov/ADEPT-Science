@@ -299,7 +299,14 @@ export function Viewer({ a, ev, rpc, pid, t, locale, onOpen, compact = false }: 
                     ? t("stand.Importedverificationclaim")
                     : t("stand.Unchecked")}
           </strong>
-          <p>{t("stand.LocalLeanengineunavailable")}</p>
+          <LeanAudit
+            key={JSON.stringify(source)}
+            rpc={rpc}
+            t={t}
+            attemptId={source.attemptId}
+            artifactId={a.artifactId}
+            sourceDigest={a.sourceDigest}
+          />
           {a.usesNativeDecide && <strong>⚠ native_decide</strong>}
           <Fields
             data={{
@@ -464,5 +471,83 @@ export function ReviewInfo({ ev, rpc, t }: ReviewInfoProps) {
         <Fields data={{ ...m.attempt, bindingId: m.bindingId, lineage: ev.lineage }} />
       </details>
     </>
+  );
+}
+
+function LeanAudit({
+  rpc,
+  t,
+  attemptId,
+  artifactId,
+  sourceDigest,
+}: {
+  rpc: Send;
+  t: Translate;
+  attemptId: string;
+  artifactId: string;
+  sourceDigest: string;
+}) {
+  const target = { attemptId, artifactId, sourceDigest };
+  const [view, set] = useState<RpcResultOf<"science.lean.latest">>(null);
+  const [busy, wait] = useState(true);
+  const [error, fail] = useState("");
+  useEffect(() => {
+    let live = true;
+    void rpc("science.lean.latest", target)
+      .then(
+        r => {
+          if (live) set(r);
+        },
+        e => {
+          if (live) fail(errorText(t, e));
+        },
+      )
+      .finally(() => {
+        if (live) wait(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [attemptId, artifactId, sourceDigest]);
+  async function run() {
+    wait(true);
+    fail("");
+    try {
+      set(await rpc("science.lean.check", { ...target, requestId: crypto.randomUUID() }));
+    } catch (e) {
+      fail(String(e).includes("Lean 4.37.1 unavailable") ? t("stand.LocalLeanengineunavailable") : errorText(t, e));
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <section>
+      <button disabled={busy} onClick={run}>
+        {busy ? "…" : t("stand.checkLean")}
+      </button>
+      {error && <p role="alert">{error}</p>}
+      {view && (
+        <details>
+          <summary>
+            {t("stand.localLean")} ·{" "}
+            {view.status === "verified"
+              ? t("stand.leanPassed")
+              : view.status === "blocked"
+                ? t("stand.Blocked")
+                : t("stand.Unchecked")}{" "}
+            · {view.elapsedMs} ms
+          </summary>
+          <Fields
+            data={{
+              axioms: view.axioms,
+              native_decide: view.usesNativeDecide,
+              exitCode: view.exitCode,
+              "SHA-256": view.reportDigest,
+            }}
+          />
+          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{view.diagnostic}</pre>
+        </details>
+      )}
+    </section>
   );
 }

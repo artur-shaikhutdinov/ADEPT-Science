@@ -4,6 +4,7 @@ dist/
 release/
 .tools/
 fixtures/
+floorplan/
 pnpm-lock.yaml
 **/target/
 # Docs are edited by hand and mirrored EN/RU; README keeps its `# User Stories` section verbatim.

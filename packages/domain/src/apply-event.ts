@@ -1,4 +1,5 @@
 import {
+  scopeRecord,
   agentSessionIdOf,
   publicationEvents,
   requestedPermissionsOf,
@@ -581,6 +582,22 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       ...(typeof d.digest === "string" ? { digest: d.digest } : {}),
       data: (d.data && typeof d.data === "object" ? d.data : {}) as Record<string, unknown>,
     });
+  } else if (e.type === "GraphScopeChanged") {
+    const c = scopeRecord.parse(d).change;
+    if (c.action === "add") {
+      const id = "scope:" + e.seq;
+      const { from, to, kind, scope } = c;
+      state.edges.set(id, { id, kind, from, to, scope, createdSeq: e.seq });
+    } else {
+      const left = state.edges.get(c.left)!,
+        right = state.edges.get(c.right)!;
+      if (c.decision === "compatible")
+        state.edges.set(left.id, { ...left, compatibleWith: [...(left.compatibleWith ?? []), right.id] });
+      else {
+        const edge = c.decision === "withdrawLeft" ? left : right;
+        state.edges.set(edge.id, { ...edge, withdrawnAt: e.seq });
+      }
+    }
   } else if (e.type === "GraphEdgeAdded") {
     addEdge(
       state,
@@ -680,6 +697,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
   } else if (e.type === "SessionStarted") {
     const sessionId = String(d.sessionId);
     state.sessions.set(sessionId, {
+      ...(typeof d.worktreeId === "string" ? { worktreeId: d.worktreeId } : {}),
       sessionId,
       profileId: String(d.profileId),
       provider: String(d.provider ?? d.profileId),

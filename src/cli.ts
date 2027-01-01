@@ -1,3 +1,14 @@
+import { prepareJulia } from "../packages/execution/src/julia-install.ts";
+import { prepareR, readRLock } from "../packages/execution/src/r-install.ts";
+import { registerNative, nativeDiff, nativeVersions, restoreNative } from "../packages/execution/src/native-cells.ts";
+import { prepareRSource } from "../packages/execution/src/r-source.ts";
+import { installKernel } from "../packages/execution/src/kernel-install.ts";
+import { skillPortability } from "../packages/domain/src/skill-selection.ts";
+import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
+import { mathlibPlan, installMathlib } from "../packages/execution/src/mathlib.ts";
+import { checkLakeProject } from "../packages/execution/src/lake.ts";
+import { installLean, version as leanVersion } from "../packages/execution/src/lean-install.ts";
+import { resolveHostDir } from "../packages/contracts/src/host-dir.ts";
 import { verifyPublication } from "../apps/server/src/publication.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -8,6 +19,10 @@ import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import type { RpcParams } from "../apps/server/src/rpc-params.ts";
 import {
+  notebookLimit,
+  notebookChunk,
+  digest,
+  inspectNotebook,
   validateEnvRef,
   type CitationCheck,
   type CustomAcpProfileInput,
@@ -206,6 +221,55 @@ function readOptions(cmd: string, args: string[]): Record<string, unknown> {
 }
 
 async function runCommand(cmd: string, args: string[]) {
+  if (cmd === "environment" && (args[1] === "r" || args[1] === "julia")) {
+    const sourceBuild = args[1] === "r" && args[0] === "source" && (args.length === 3 || args.length === 4);
+    const lockPlan = args[0] === "plan" && args[1] === "r" && args.length === 3;
+    if (
+      lockPlan ||
+      sourceBuild ||
+      (args[0] === "plan" && args.length === 2) ||
+      (args[0] === "install" && args.length === 3)
+    ) {
+      const prepare = args[1] === "r" ? prepareR : prepareJulia;
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      process.once("SIGINT", cancel);
+      process.once("SIGTERM", cancel);
+      try {
+        if (lockPlan) return await prepareR(resolveHostDir(), undefined, controller.signal, await readRLock(args[2]));
+        if (sourceBuild) return await prepareRSource(resolveHostDir(), args[2], args[3], controller.signal);
+        return await prepare(resolveHostDir(), args[2], controller.signal);
+      } finally {
+        process.off("SIGINT", cancel);
+        process.off("SIGTERM", cancel);
+      }
+    }
+    if (args[0] === "diff" && args.length === 3) return nativeDiff(resolveHostDir(), args[1], args[2]);
+    if (args[0] === "stage" && args.length === (args[1] === "r" ? 3 : 5))
+      return registerNative(resolveHostDir(), args[1], args[2], args[3], args[4], true);
+    if (args[0] === "versions" && args.length === 2) return nativeVersions(resolveHostDir(), args[1]);
+    if (args[0] === "activate" && args.length === 3) return restoreNative(resolveHostDir(), args[1], args[2]);
+  }
+  if (cmd === "notebook" && args[0] === "register-r" && args.length === 2)
+    return registerNative(resolveHostDir(), "r", args[1]);
+  if (cmd === "notebook" && args[0] === "register-julia" && args.length === 4)
+    return registerNative(resolveHostDir(), "julia", args[1], args[2], args[3]);
+  if (cmd === "notebook" && args.length === 1 && args[0] === "install-python") return installKernel(resolveHostDir());
+  if (cmd === "lean" && args[0] === "mathlib" && args.length === 1) return mathlibPlan();
+  if (cmd === "lean" && args[0] === "mathlib" && args.length === 2) return installMathlib(resolveHostDir(), args[1]);
+  if (cmd === "lean" && (args[0] === "lake" || args[0] === "lake-mathlib") && args.length >= 4) {
+    const host = resolveHostDir();
+    return checkLakeProject(
+      path.join(host, "toolchains", "lean-" + leanVersion),
+      host,
+      args[1],
+      args[2],
+      args.slice(3),
+      undefined,
+      args[0] === "lake-mathlib",
+    );
+  }
+  if (cmd === "lean" && args.length === 1 && args[0] === "install") return installLean(resolveHostDir());
   if (cmd === "publication" && args[0] === "verify" && args[1]) return verifyPublication(args[1]);
   if (cmd === "restore") {
     const [root, archive] = args;
@@ -669,8 +733,300 @@ async function runCommand(cmd: string, args: string[]) {
         const opened = await openProject(client, root);
         return await client.request("project.rerunVerify", { attemptId }, { projectId: opened.projectId });
       }
+      case "worktree": {
+        const [action, root, ...options] = args;
+        if (action === "git-preview" && root && options.length === 1) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("worktree.git.preview", { projectId, worktreeId: options[0] });
+        }
+        if (action === "git-confirm" && root && options.length === 3) {
+          const { projectId } = await openProject(client, root);
+          const [worktreeId, step, reviewDigest] = options;
+          if (step !== "author" && step !== "experiment" && step !== "merge")
+            throw new ServiceError("INVALID_REQUEST", "Unknown Git decision");
+          return await client.request("worktree.git.confirm", {
+            projectId,
+            worktreeId,
+            step,
+            reviewDigest,
+            requestId: randomUUID(),
+          });
+        }
+        if (action === "checkpoints" && root && !options.length) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("worktree.checkpoints", { projectId });
+        }
+        if (action === "apply-selection" && root && options.length === 1) {
+          const { projectId } = await openProject(client, root);
+          const selection = JSON.parse(options[0]);
+          return await client.request("worktree.apply", { ...selection, projectId, requestId: randomUUID() });
+        }
+        if (action === "apply" && root && options.length >= 3) {
+          const { projectId } = await openProject(client, root);
+          const [worktreeId, reviewDigest, ...paths] = options;
+          return await client.request("worktree.apply", {
+            projectId,
+            requestId: randomUUID(),
+            worktreeId,
+            reviewDigest,
+            paths,
+          });
+        }
+        if (action === "remove" && root && options.length === 2) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("worktree.remove", {
+            projectId,
+            requestId: randomUUID(),
+            worktreeId: options[0],
+            snapshot: options[1],
+          });
+        }
+        if (action === "restore" && root && options.length === 1) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("worktree.restore", {
+            projectId,
+            requestId: randomUUID(),
+            checkpointId: options[0],
+          });
+        }
+        if (action === "diff" && root && options.length === 1) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("worktree.diff", { projectId, worktreeId: options[0] });
+        }
+        if (!root || !["list", "preview", "create"].includes(action))
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "adept worktree list|preview|create PROJECT [SHA256] [--include=PATH] [--exclude=PATH]",
+          );
+        const reviewDigest = action === "create" ? options.shift() : undefined;
+        if (action === "create" && !reviewDigest)
+          throw new ServiceError("INVALID_REQUEST", "Missing reviewed snapshot digest");
+        const includeNew: string[] = [],
+          excludeTracked: string[] = [];
+        for (const option of options) {
+          if (action !== "list" && option.startsWith("--include=")) includeNew.push(option.slice(10));
+          else if (action !== "list" && option.startsWith("--exclude=")) excludeTracked.push(option.slice(10));
+          else throw new ServiceError("INVALID_REQUEST", "Unexpected worktree argument");
+        }
+        const { projectId } = await openProject(client, root);
+        if (action === "list") return await client.request("worktree.list", { projectId });
+        if (reviewDigest)
+          return await client.request("worktree.create", {
+            projectId,
+            requestId: randomUUID(),
+            reviewDigest,
+            includeNew,
+            excludeTracked,
+          });
+        return await client.request("worktree.preview", { projectId, includeNew, excludeTracked });
+      }
+      case "lean": {
+        const [action, root, attemptId, artifactId] = args;
+        if (!root || !attemptId || !artifactId || args.length !== 4 || !["check", "latest"].includes(action))
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "adept lean install | lake ROOT ENTRY CONFIG [MODULE...] | check|latest PROJECT ATTEMPT ARTIFACT",
+          );
+        const { projectId } = await openProject(client, root);
+        const ev = await client.request("graph.evidence.get", { attemptId }, { projectId });
+        const proof = ev.manifest.artifacts.find(a => a.artifactId === artifactId);
+        if (proof?.kind !== "proof") throw new ServiceError("INVALID_REQUEST", "Expected a Lean proof");
+        const target = { projectId, attemptId, artifactId, sourceDigest: proof.sourceDigest };
+        return action === "latest"
+          ? await client.request("science.lean.latest", target)
+          : await client.request("science.lean.check", { ...target, requestId: randomUUID() });
+      }
+      case "skill": {
+        if (args[0] === "fetch" && (args.length === 4 || (args.length === 5 && args[4] === "--allow-copy"))) {
+          const { projectId } = await openProject(client, args[1]);
+          return await previewGitSkills(resolveHostDir(), projectId, args[2], args[3], args.length === 5);
+        }
+        if (args[0] === "activate" && args.length === 3) {
+          const { projectId } = await openProject(client, args[1]);
+          return await activateGitSkills(resolveHostDir(), projectId, args[2]);
+        }
+        const [action, root, skillId, version, digest, expected] = args;
+        if (action === "portability" && root && args.length === 2) {
+          const { projectId } = await openProject(client, root);
+          const [catalog, pins, rules] = await Promise.all([
+            client.request("skill.list", {}, { projectId }),
+            client.request("skill.pins", {}, { projectId }),
+            client.request("skill.policies", {}, { projectId }),
+          ]);
+          return { ...skillPortability(catalog.skills, pins, rules), issues: catalog.issues };
+        }
+        if ((action === "list" || action === "pins") && root && args.length === 2) {
+          const { projectId } = await openProject(client, root);
+          return await client.request(action === "list" ? "skill.list" : "skill.pins", {}, { projectId });
+        }
+        if (action === "units" && root && skillId && version?.trim() && digest && expected && args.length === 6) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("skill.runUnits", {
+            projectId,
+            requestId: randomUUID(),
+            pinEventId: skillId,
+            input: { value: Number(version), fromUnit: digest, toUnit: expected },
+          });
+        }
+        if (
+          action === "pin" &&
+          root &&
+          skillId &&
+          version &&
+          digest &&
+          expected &&
+          (args.length === 6 || args.length === 7)
+        ) {
+          const { projectId } = await openProject(client, root);
+          return await client.request("skill.pin", {
+            projectId,
+            requestId: randomUUID(),
+            pin: { sourceId: args[6] ?? "project", skillId, version, digest },
+            expectedEventId: expected === "new" ? null : expected,
+          });
+        }
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          "adept skill list|pins|portability PROJECT, pin PROJECT ID VERSION SHA256 new|PREVIOUS_EVENT_ID [SOURCE_ID], or units PROJECT PIN_EVENT_ID VALUE FROM TO",
+        );
+      }
+      case "environment": {
+        if (args.length !== 2 || args[0] !== "list")
+          throw new ServiceError("INVALID_REQUEST", "adept environment list PROJECT");
+        const { projectId } = await openProject(client, args[1]);
+        return await client.request("environment.list", { projectId });
+      }
       case "notebook": {
-        return await client.request("project.notebook");
+        if (!args.length) return await client.request("project.notebook");
+        const [action, root, versionId, option, ...rest] = args;
+        if (!root)
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "adept notebook import|export|history|run|live|session|runs|result|capture|parameter|propose|cancel PROJECT ...",
+          );
+        const { projectId } = await openProject(client, root);
+        if (action === "session" && !versionId) return await client.request("notebook.session", { projectId });
+        if (action === "history" && !versionId) return await client.request("notebook.history", { projectId });
+        if (action === "cancel" && versionId && !option)
+          return await client.request("notebook.cancel", { projectId, runId: versionId });
+        if (action === "runs" && versionId && !option)
+          return await client.request("notebook.runs", { projectId, versionId });
+        if (
+          action === "propose" &&
+          versionId &&
+          option &&
+          (!rest.length || (rest.length === 2 && rest[0] === "--replaces"))
+        )
+          return await client.request("notebook.propose", {
+            replaces: rest[1],
+            projectId,
+            versionId,
+            runId: option,
+            requestId: randomUUID(),
+          });
+        if (action === "parameter" && versionId && option && rest.length === 4 && /^[1-9][0-9]*$/.test(rest[1])) {
+          const [name, cell, variable, raw] = rest;
+          const position = Number(cell) - 1;
+          const run = await client.request("notebook.result", { projectId, versionId, runId: option });
+          const widget = run.controls?.find(c => c.position === position && c.widget.variable === variable)?.widget;
+          if (!widget) throw new ServiceError("INVALID_REQUEST", "No matching widget at this cell");
+          const value: unknown = JSON.parse(raw);
+          if (widget.kind === "Checkbox" ? typeof value !== "boolean" : typeof value !== "number")
+            throw new ServiceError("INVALID_REQUEST", "Expected a compatible JSON number or boolean");
+          return await client.request("notebook.capture", {
+            projectId,
+            versionId,
+            runId: option,
+            name,
+            requestId: randomUUID(),
+            parameter: {
+              position,
+              widget:
+                widget.kind === "Checkbox" ? { ...widget, value: Boolean(value) } : { ...widget, value: Number(value) },
+            },
+          });
+        }
+        if (action === "capture" && versionId && option && rest.length <= 1)
+          return await client.request("notebook.capture", {
+            name: rest[0],
+            projectId,
+            versionId,
+            runId: option,
+            requestId: randomUUID(),
+          });
+        if (action === "result" && versionId && option && !rest.length)
+          return await client.request("notebook.result", { projectId, versionId, runId: option });
+        if (
+          (action === "run" || (action === "live" && option !== "lean4" && rest.length === 2)) &&
+          versionId &&
+          (option === "python" || option === "lean4" || option === "r" || option === "julia") &&
+          rest.length &&
+          (action === "live" ? rest.slice(0, 1) : rest).every(v => /^[1-9][0-9]*$/.test(v))
+        ) {
+          const inventory = await client.request("environment.list", { projectId });
+          if (!inventory.trusted)
+            throw new ServiceError("UNAUTHORIZED", "Notebook execution requires a trusted project");
+          const profile = inventory.profiles.find(p => p.engine === option);
+          if (profile?.state !== "installed")
+            throw new ServiceError("INVALID_REQUEST", "Check adept environment list PROJECT");
+          return await client.request("notebook.run", {
+            profileDigest: profile.profileDigest,
+            projectId,
+            versionId,
+            engine: option,
+            ...(action === "live"
+              ? { live: { after: rest[1] === "new" ? null : rest[1] }, positions: [Number(rest[0]) - 1] }
+              : { positions: rest.map(n => Number(n) - 1) }),
+            requestId: randomUUID(),
+          });
+        }
+        if (action === "import" && versionId && !option) {
+          const file = path.resolve(versionId);
+          const info = fs.statSync(file);
+          if (!info.isFile() || info.size > notebookLimit)
+            throw new ServiceError("INVALID_REQUEST", "Expected a notebook up to 16 MiB");
+          const bytes = fs.readFileSync(file);
+          inspectNotebook(bytes);
+          const uploadId = randomUUID();
+          try {
+            for (let offset = 0; offset < bytes.length; offset += notebookChunk)
+              await client.request("notebook.upload", {
+                projectId,
+                uploadId,
+                offset,
+                base64: bytes.subarray(offset, offset + notebookChunk).toString("base64"),
+              });
+            return await client.request("notebook.save", {
+              projectId,
+              uploadId,
+              requestId: randomUUID(),
+              notebookId: randomUUID(),
+              name: path.basename(file),
+              size: bytes.length,
+              digest: digest(bytes),
+              previous: null,
+            });
+          } finally {
+            await client.request("notebook.discard", { projectId, uploadId }).catch(() => {});
+          }
+        }
+        if (action === "export" && versionId && option && !rest.length) {
+          const version = (await client.request("notebook.history", { projectId })).find(v => v.eventId === versionId);
+          if (!version) throw new ServiceError("INVALID_REQUEST", "Unknown notebook version");
+          const bytes = Buffer.alloc(version.size);
+          for (let offset = 0; offset < version.size; offset += notebookChunk)
+            Buffer.from(
+              await client.request("notebook.read", { projectId, eventId: versionId, offset }),
+              "base64",
+            ).copy(bytes, offset);
+          if (digest(bytes) !== version.digest) throw new ServiceError("CORRUPT_STORE", "Notebook digest mismatch");
+          fs.writeFileSync(path.resolve(option), bytes, { flag: "wx" });
+          return version;
+        }
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          "Expected notebook command. For execution use run PROJECT VERSION python|lean4|r|julia CELL_NUMBER ...",
+        );
       }
       case "export": {
         const [root, dest] = args;

@@ -1,3 +1,4 @@
+import { parameterRange, scopeRecord } from "../graph.ts";
 import { z } from "zod";
 import type {
   AdversarialReview,
@@ -111,9 +112,14 @@ export const graphMethods = {
   "project.evidence": evidence,
   "graph.evidence.get": evidence,
   /** Refuses unknown fields, like `science.*`. */
+  "graph.scope.update": returns<{ sequence: number }>()({
+    params: z.strictObject({ projectId, requestId: requiredText("requestId"), ...scopeRecord.shape }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
   "graph.impact": returns<GraphImpact>()({
     params: z.strictObject({
       projectId,
+      scope: parameterRange.optional(),
       nodeId: requiredText("nodeId").max(1024, { error: "nodeId must have at most 1024 characters" }),
     }),
     errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],

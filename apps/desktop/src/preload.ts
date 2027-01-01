@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld("adeptDesktop", {
   saveFigure: (format: string, bytes: Uint8Array, metadata: unknown) =>
     ipcRenderer.invoke("desktop:save-figure", format, bytes, metadata),
   plotPdf: (svg: string, width: number, height: number) => ipcRenderer.invoke("desktop:plot-pdf", svg, width, height),
+  skillLibrary: (pid: string, command: unknown) => ipcRenderer.invoke("desktop:skill-library", pid, command),
+  environment: (pid: string, command: unknown) => ipcRenderer.invoke("desktop:environment", pid, command),
   library: (pid: string, action: string, params: Record<string, unknown>) =>
     ipcRenderer.invoke("desktop:library", pid, action, params),
   pickDataset: (pid: string) => ipcRenderer.invoke("desktop:dataset", pid),

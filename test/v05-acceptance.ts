@@ -19,7 +19,14 @@ import {
   until,
 } from "./desktop-fixture.ts";
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V05 приемка "));
+const tmp = fs.mkdtempSync(
+  path.join(
+    process.platform === "win32" && process.env.ADEPT_E2E_KERNELS && process.env.LOCALAPPDATA
+      ? process.env.LOCALAPPDATA
+      : os.tmpdir(),
+    "ADEPT V05 приемка ",
+  ),
+);
 const hostDir = path.join(tmp, "host");
 const projectDir = path.join(tmp, "project");
 const profile = path.join(tmp, "profile");
@@ -51,6 +58,15 @@ try {
 
   // Isolated presentation fixture only. Never call a vendor or write to the user's diagnostics.
   fs.mkdirSync(hostDir, { recursive: true });
+  if (process.env.ADEPT_E2E_KERNELS) {
+    for (const engine of ["r", "julia"]) {
+      const name = engine + "-kernel";
+      fs.cpSync(path.join(process.env.ADEPT_E2E_KERNELS, "toolchains", name), path.join(hostDir, "toolchains", name), {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
+    }
+  }
   const diagnostics = new HarnessDiagnosticsStore(hostDir);
   const sample = {
     profileId: "minimax",
@@ -353,6 +369,60 @@ try {
       terminalOk: termState.terminalText.includes("V05_TERMINAL_OK"),
     });
 
+    await win.run("click", "btn-scientific-actions");
+    await win.run("click", "open-skills");
+    const previewSkill = await win.state(
+      s => s.skillPinReady && !s.skillRunReady,
+      "Review the built-in method before use",
+    );
+    assert.match(previewSkill.skillTransferPreview, /Matching ADEPT version required/);
+    await win.run("click", "skill-pin");
+    await win.state(s => s.skillRunReady && !s.skillOutput, "Pinning alone does not run a skill");
+    await win.run("click", "skill-run");
+    const units = await win.state(s => s.skillOutput.includes("1.25 meter"), "Convert 125 cm to metres");
+    const library = path.join(tmp, "Git методы");
+    const methodDir = path.join(library, "skills", "fixture");
+    fs.mkdirSync(methodDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(methodDir, "manifest.json"),
+      JSON.stringify({
+        schema: 1,
+        skillId: "fixture",
+        title: "Review method",
+        version: "1.0.0",
+        inputs: ["mass"],
+        outputs: ["dimension"],
+        dependencies: [],
+        permissions: ["read-inputs"],
+      }),
+    );
+    fs.writeFileSync(path.join(methodDir, "SKILL.md"), "Fixture instructions");
+    const libraryGit = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: library,
+        windowsHide: true,
+        encoding: "utf8",
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(tmp, "empty") },
+      }).trim();
+    libraryGit("init", "-q");
+    libraryGit("add", "skills");
+    libraryGit("-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit", "-qm", "fixture");
+    const libraryHead = libraryGit("rev-parse", "HEAD");
+    await win.run("click", "skill-library");
+    await win.run("type", { id: "library-id", value: "fixture" });
+    await win.run("type", { id: "library-remote", value: library });
+    await win.run("click", "library-preview");
+    const plan = await win.state(s => s.libraryReview.includes(libraryHead), "Review Git method before activation");
+    assert.equal(plan.libraryActive, "");
+    assert.match(plan.libraryReview, /read-inputs/);
+    assert.match(plan.libraryReview, /SKILL.md/);
+    await win.run("click", "library-confirm");
+    await win.state(s => s.libraryActive.includes(libraryHead), "Activate only the reviewed commit");
+    record("skill-library", { commit: libraryHead });
+    await win.run("key", "Escape");
+    await win.state(s => !s.skillDialog, "Close skill inspection");
+    record("skill-dimensions", { output: units.skillOutput });
+
     // 4. Open isolated oscillator sample + run SymPy CAS & Pint SI checks via Composer Scientific Actions popover.
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");
@@ -461,6 +531,111 @@ try {
     const nbState = await win.state(s => s.notebookEmpty, "Notebook Trace is empty");
     assert.match(nbState.notebookEmpty, /^No notebook trace/);
     assert.doesNotMatch(nbState.inspectorText, /k=9|k=4|fixture/i);
+    const preview = await win.run("previewNotebook");
+    assert.match(preview.first, /unknown provenance/);
+    assert.match(preview.first, /result=42/);
+    assert.equal(preview.image, false);
+    assert.match(preview.second, /second cell/);
+    assert.equal(preview.math, true);
+    assert.equal(preview.unsafe, false);
+    await win.run("click", "notebook-save");
+    await win.state(s => s.notebookSaved.includes("v1"), "Notebook revision persisted to the opened project");
+    await win.run("click", "notebook-expand");
+    await win.state(
+      s => s.notebookCentered && s.notebookSaved.includes("v1"),
+      "Notebook follows the active workspace tab",
+    );
+    // On narrow windows expansion dismisses the overlay to expose the editor.
+    async function showTrace() {
+      if (!(await win.run("read")).rightRailVisible) await win.run("click", "toggle-right-rail");
+      return win.state(
+        s => s.notebookCentered && s.notebookTrace.includes("v1"),
+        "Notebook trace shows the centered revision",
+      );
+    }
+    const tracePanel = await showTrace();
+    if (tracePanel.rightRailOverlay) await win.run("click", "toggle-right-rail");
+    if (process.env.ADEPT_E2E_KERNELS) {
+      await win.run("click", "notebook-run-toggle");
+      for (const engine of ["python", "lean4"]) {
+        await win.run("select", { id: "notebook-engine", value: engine });
+        await win.state(s => s.notebookEngine === engine, "Selected " + engine);
+        await win.run("click", "environment-manager");
+        await win.run("click", "environment-plan");
+        await win.state(
+          s => s.environmentPackages?.includes(engine === "python" ? "ipykernel==" : "Lake "),
+          "Review pinned " + engine,
+        );
+        if (engine === "lean4") {
+          await win.run("click", "environment-mathlib");
+          await win.state(
+            s => s.environmentPackages?.includes("leanprover-community/mathlib4"),
+            "Review Mathlib source pins without downloading",
+          );
+        }
+        await win.run("click", "environment-manager");
+      }
+      for (const engine of ["r", "julia"]) {
+        await win.run("select", { id: "notebook-engine", value: engine });
+        await win.state(s => s.notebookEngine === engine && s.notebookRunnable, "Ready " + engine);
+        await win.run("click", "environment-manager");
+        await win.run("click", "environment-versions");
+        await win.state(
+          s => s.environmentActive?.includes(engine === "r" ? "4.6.2" : "1.13.3"),
+          "Active profile " + engine,
+        );
+        if (engine === "julia") {
+          await win.run("click", "environment-plan");
+          await win.state(s => s.environmentPackages?.includes("IJulia 1.34.5"), "Review Julia without installing");
+        }
+        await win.run("click", "environment-manager");
+        if (engine === "r") {
+          const state = await win.state(s => s.notebookPrevious || s.notebookInteractive, "Current notebook cell");
+          if (state.notebookPrevious) await win.run("click", "notebook-prev");
+          await win.state(s => s.notebookInteractive, "Start R session");
+          await win.run("click", "notebook-memory");
+          await win.state(
+            s => s.notebookMemory && s.notebookExploratory && s.notebookResult?.includes("[1] 42"),
+            "Exploratory R output",
+            { ms: 180000 },
+          );
+          await win.run("click", "notebook-stop-memory");
+          await win.state(
+            s => !s.notebookMemory && s.notebookRunnable && s.notebookMemoryEnded,
+            "Ready after clearing memory",
+          );
+        }
+        await win.run("click", "notebook-run-all");
+        const result = await win.state(
+          s =>
+            s.notebookFault ||
+            (s.notebookRunnable &&
+              !s.notebookExploratory &&
+              s.notebookResult?.includes(engine === "r" ? "[1] 42" : "42") &&
+              !s.notebookResult?.includes("result=42") &&
+              (engine !== "julia" || !s.notebookResult.includes("[1] 42"))),
+          "Live " + engine + " cell",
+          { ms: 240000 },
+        );
+        assert.ok(!result.notebookFault, result.notebookFault);
+        record("notebook-live-" + engine, { text: result.notebookResult });
+        if (engine === "julia") {
+          await showTrace();
+          await win.run("click", "notebook-trace-run-1");
+          await win.state(
+            s => s.notebookResult?.includes("[1] 42") && s.notebookTrace.includes("Julia"),
+            "Review earlier R run from the inspector",
+          );
+          if (tracePanel.rightRailOverlay && (await win.run("read")).rightRailVisible)
+            await win.run("click", "toggle-right-rail");
+        }
+      }
+    }
+    await win.run("click", "desk-chat");
+    await win.state(
+      s => !s.notebookCentered && s.notebookSaved.includes("v1"),
+      "Notebook retains revision in inspector",
+    );
     record("pr-b2-graph-diff-notebook", {
       nonGitSeparated: nonGitDiff.hasNotGitPill,
       notebookEmpty: nbState.notebookEmpty,

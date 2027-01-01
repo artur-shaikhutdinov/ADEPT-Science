@@ -287,7 +287,11 @@ export type DatasetRef = Named & {
 /** `digest` and `artifactId` are both the ID of the manuscript. */
 export type ManuscriptRef = Named & { kind: "manuscript"; artifactId: string } & NoArtifact & NoDataset;
 /** What a tab of the workspace shows, and what can be compared: a result or a revision of a dataset. */
-export type WorkspaceRef = ArtifactRef | DatasetRef | ManuscriptRef;
+export type WorkspaceRef =
+  | ArtifactRef
+  | DatasetRef
+  | ManuscriptRef
+  | (Named & { kind: "notebook"; artifactId: string } & NoArtifact & NoDataset);
 export type WorkspaceTab = {
   key: string;
   left: WorkspaceRef;

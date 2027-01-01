@@ -1125,6 +1125,8 @@ html:not([data-focus="pointer"]) .composer-island:has(textarea:focus-visible) {
 }
 
 .actions-popover {
+  max-height: min(55vh, 440px);
+  overflow-y: auto;
   position: absolute;
   bottom: calc(100% + 8px);
   left: 0;
@@ -1391,6 +1393,60 @@ html[data-desktop="darwin"] .settings-topbar {
   font-weight: 600;
 }
 
+.notebook-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.notebook-panel > p {
+  margin: 0;
+}
+.notebook-trace-panel {
+  display: grid;
+  gap: 10px;
+  margin-block: 14px;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+}
+.notebook-trace-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  max-height: 30vh;
+  overflow: auto;
+}
+.notebook-trace-list button {
+  display: grid;
+  text-align: left;
+  gap: 2px;
+  grid-template-columns: minmax(0, 1fr);
+  white-space: normal;
+}
+.notebook-trace-list button span {
+  font: 12px monospace;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.8;
+}
+.notebook-trace-list button[aria-current="true"] {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.notebook-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.notebook-actions > div {
+  flex-basis: 100%;
+}
+.notebook-actions > * {
+  max-width: 100%;
+}
 .attempt-card {
   border: 1px solid var(--border);
   background: var(--bg-elevated);
@@ -2631,4 +2687,23 @@ html[data-desktop="darwin"] .settings-topbar {
 .sc-virtual td[aria-selected="true"] {
   background: color-mix(in srgb, #3689ff 26%, transparent);
   box-shadow: inset 0 0 0 1px #3689ff88;
+}
+
+.scope-editor {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.scope-editor :is(input, select, button) {
+  max-width: 100%;
+  white-space: normal;
+}
+.scope-editor label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
 }

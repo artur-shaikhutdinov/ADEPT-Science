@@ -124,6 +124,7 @@ export function Frame({ children, t, name, tools, viewKey }: FrameProps) {
 const colors = ["#3786ec", "#ed9137", "#1ca789", "#ad7cfa", "#d75480"];
 const fmt = (n: number) => Number(n.toPrecision(4)).toString();
 export function Plot({
+  initialStyle = "line",
   data,
   t,
   identity,
@@ -133,6 +134,7 @@ export function Plot({
   onRange,
   exportRows,
 }: {
+  initialStyle?: string;
   t: Translate;
   data: PlotData;
   /** Its view is kept under this key. */
@@ -145,7 +147,14 @@ export function Plot({
   /** Exports all rows. Without this the export as CSV has the points of the plot. */
   exportRows?: () => Promise<void>;
 }) {
-  const [v, set] = useView<PlotView>(identity, { hidden: [], style: "line", bars: true, res: true });
+  const [v, set] = useView<PlotView>(identity, {
+    hidden: [],
+    style: initialStyle,
+    bars: true,
+    res: true,
+    logX: data.xAxis.scale === "log",
+    logY: data.yAxis.scale === "log",
+  });
   const [tip, hover] = state<Pin | null>(null),
     [drag, start] = state<Drag | null>(null),
     [options, edit] = state<ExportOptions | null>(null);

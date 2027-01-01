@@ -1,3 +1,4 @@
+import { scienceAccess, revokeScienceAccess } from "../packages/harness/src/mcp-access.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -98,10 +99,18 @@ test("ScienceWorkerClient verifies SymPy CAS, Pint SI units, and SciPy oscillato
   assert.equal(odeCheck?.passed, false, "SciPy ODE check must catch seeded unit error");
 });
 
-test("packages/science MCP stdio server exposes verified tools via @modelcontextprotocol/sdk [US-110]", async () => {
+test("packages/science MCP stdio server exposes verified tools via @modelcontextprotocol/sdk [US-110]", async t => {
+  const transportId = {};
+  t.after(() => revokeScienceAccess(transportId));
+  const grant = await scienceAccess(
+    transportId,
+    { sessionId: "s", projectId: "p", threadId: null, parentSessionId: null, worktreeId: null },
+    () => true,
+  );
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [mcpEntry],
+    env: grant,
     stderr: "pipe",
   });
   const client = new Client({ name: "adept-v04-test", version: "0.0.1" });
@@ -133,6 +142,10 @@ test("packages/science MCP stdio server exposes verified tools via @modelcontext
     const cas = listed.tools.find(tool => tool.name === "adept_cas_verify")!;
     for (const side of ["lhs", "rhs"])
       assert.match(JSON.stringify(cas.inputSchema.properties?.[side]), /Required for the mode identity/);
+    revokeScienceAccess(transportId);
+    const blocked = await client.callTool({ name: "adept_numeric_compare", arguments: { left: 1, right: 1 } });
+    assert.equal(blocked.isError, true);
+    assert.match(JSON.stringify(blocked.content), /Science MCP session unavailable/);
   } finally {
     await client.close();
   }

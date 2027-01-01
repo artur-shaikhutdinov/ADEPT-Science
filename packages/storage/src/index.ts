@@ -280,7 +280,22 @@ function manifestObjects(m: ResultManifest) {
 function collectEventHashes(e: EventRecord): string[] {
   const d = e.data;
   const hashes: string[] = [];
-  if (e.type === "TargetChanged" || e.type === "BindingTargetChanged") {
+  if (e.type === "NotebookBatchEnded" && d.reportDigest) hashes.push(String(d.reportDigest));
+  else if (e.type === "NotebookSaved") hashes.push(String(d.digest));
+  else if (e.type === "SkillCopied") {
+    for (const file of d.files as Array<{ digest: string }>) hashes.push(file.digest);
+  } else if (e.type === "LeanFileChecked") {
+    hashes.push(String(d.sourceDigest), String(d.reportDigest));
+  } else if (e.type === "WorktreeGitIntent") {
+    hashes.push(...(d.objects as string[]));
+  } else if (e.type === "WorktreeApplyRequested") {
+    for (const file of d.files as Array<{ primary: string | null; experiment: string | null }>) {
+      if (file.primary) hashes.push(file.primary);
+      if (file.experiment) hashes.push(file.experiment);
+    }
+  } else if (e.type === "WorktreeRequested") {
+    hashes.push(String(d.snapshot), ...(d.objects as string[]));
+  } else if (e.type === "TargetChanged" || e.type === "BindingTargetChanged") {
     hashes.push(String(d.target));
   } else if (e.type === "RunRequested") {
     for (const k of ["target", "source", "environment"]) hashes.push(String(d[k]));

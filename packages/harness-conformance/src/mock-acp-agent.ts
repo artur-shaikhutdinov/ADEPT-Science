@@ -131,6 +131,12 @@ createInterface({ input: process.stdin }).on("line", line => {
     activePromptRpcId = typeof msg.id === "number" || typeof msg.id === "string" ? msg.id : null;
     stubbornNoCancel = prompt.includes("[STUBBORN_SLOW]");
 
+    if (prompt.includes("[CHECK_CWD]")) {
+      sendChunk(sessionId, process.cwd());
+      activePromptRpcId = null;
+      send({ id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
     if (prompt.includes("[CHECK_MCP]")) {
       const names = receivedMcpServers.map(s => field(s, "name") || "").join(",");
       sendChunk(sessionId, `MCP_COUNT=${receivedMcpServers.length}:${names}`);

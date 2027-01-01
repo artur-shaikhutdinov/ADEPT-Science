@@ -1,8 +1,11 @@
+import { verifyNotebook } from "../notebook-result.ts";
+import { checkProof, latestProof } from "../lean.ts";
 // The science worker and the oscillator runs that it computes: `science.*`, and `project.rerunVerify`, which runs a result
 // again. Not here: `science.calibration.run` (data.ts).
 import * as fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { runUnitSkill } from "../skills.ts";
 import {
   assertManifestV2ProvenanceInvariants,
   canonical,
@@ -23,7 +26,7 @@ import { rerunCalibration } from "../data.ts";
 import type { ProjectHost, RpcHandlers } from "./shared.ts";
 
 /** The whole worker client: `runOscillatorWorkflow` takes nothing less. */
-export type ScienceHost = ProjectHost<"project"> & { science: ScienceWorkerClient };
+export type ScienceHost = ProjectHost<"project" | "trusted"> & { science: ScienceWorkerClient; hostDir?: string };
 
 const isOscillatorSeries = (id: string): id is "x" | "reference" | "residual" =>
   id === "x" || id === "reference" || id === "residual";
@@ -355,6 +358,11 @@ export function scienceHandlers(host: ScienceHost) {
               ...(p.assumptions ? { assumptions: p.assumptions } : {}),
             }),
       "science.units.check": p => host.science.checkUnits(p),
+      "science.lean.check": ({ projectId, requestId, ...target }) =>
+        checkProof(host.requireProject(projectId).project, host.hostDir, requestId, target),
+      "science.lean.latest": ({ projectId, ...target }) => latestProof(host.requireProject(projectId).project, target),
+      "skill.runUnits": ({ projectId, requestId, ...params }) =>
+        runUnitSkill(host.requireProject(projectId).project, requestId, params, p => host.science.checkUnits(p)),
       "science.oscillator.editStiffness": ({ projectId, requestId, expectedTarget, stiffnessNm }) => {
         const project = host.requireProject(projectId).project;
         if (!requestId)
@@ -407,6 +415,10 @@ export function scienceHandlers(host: ScienceHost) {
       "science.metrology.auditUnits": p => host.science.auditUnits(p),
       "project.rerunVerify": async ({ projectId, requestId, attemptId }) => {
         const rt = host.requireProject(projectId);
+        if (rt.project.results.get(attemptId)?.execution?.engineId === "adept.notebook") {
+          if (!rt.trusted || !host.hostDir) throw new ServiceError("UNAUTHORIZED", "Trusted project required");
+          return verifyNotebook(rt.project, host.hostDir, attemptId, requestId || randomUUID());
+        }
         if (rt.project.results.get(attemptId)?.execution?.engineId === "adept.science.calibration")
           return rerunCalibration(rt.project, attemptId, requestId || randomUUID());
         return await rerunVerifyAttempt(rt.project, attemptId, requestId);

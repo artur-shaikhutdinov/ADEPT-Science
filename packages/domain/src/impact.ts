@@ -1,3 +1,4 @@
+import { intersectRange, type ParameterRange } from "../../contracts/src/graph.ts";
 import type { GraphNode, GraphEdge, GraphSnapshot } from "../../contracts/src/browser.ts";
 
 export type ImpactStep = {
@@ -17,6 +18,7 @@ export function impactTree(
   edges: Iterable<GraphEdge>,
   root: string,
   citations: GraphEdge[] = [],
+  changed?: ParameterRange,
 ) {
   if (!nodes.has(root)) return [];
   const outgoing = new Map<string, GraphEdge[]>([[root, [...citations]]]);
@@ -27,6 +29,7 @@ export function impactTree(
     return node && node.kind !== "dead_end" && node.freshness !== "stale";
   };
   for (const edge of edges) {
+    if (edge.withdrawnAt) continue;
     let source = edge.to;
     if (edge.kind === "supersedes" && nodes.get(edge.to)?.kind === "manuscript_fragment") previous.add(edge.to);
     switch (edge.kind) {
@@ -42,6 +45,8 @@ export function impactTree(
       case "verifies":
         if (nodes.get(edge.from)?.kind !== "review") continue;
         break;
+      case "refines":
+      case "exception":
       case "derivedFrom":
       case "dependsOn":
       case "consumed":
@@ -60,17 +65,50 @@ export function impactTree(
   const seen = new Set([root]);
   const steps: ImpactStep[] = [];
   const byId = new Map<string, ImpactStep>();
-  const queue = [{ id: root, depth: 0 }];
+  // A node can be reached through several disjoint intervals. Revisit only
+  // where an earlier traversal did not already cover the entire new domain.
+  type Domain = Map<string, ParameterRange>;
+  const initial: Domain = changed ? new Map([[changed.parameter, changed]]) : new Map();
+  const covered = new Map<string, Domain[]>([[root, [initial]]]);
+  const queue = [{ id: root, depth: 0, domain: initial }];
+  function enqueue(id: string, depth: number, domain: Domain) {
+    const prior = covered.get(id) ?? [];
+    if (
+      prior.some(old =>
+        Array.from(old).every(([key, r]) => {
+          const proposed = domain.get(key);
+          return proposed && proposed.lower >= r.lower && proposed.upper <= r.upper;
+        }),
+      )
+    )
+      return;
+    prior.push(domain);
+    covered.set(id, prior);
+    queue.push({ id, depth, domain });
+  }
   for (let i = 0; i < queue.length; i++) {
     const { id: parent, depth } = queue[i];
     for (const edge of outgoing.get(parent) ?? []) {
       const id = edge.from === parent ? edge.to : edge.from;
       if (previous.has(id)) continue;
+      let domain = queue[i].domain;
+      if (edge.scope) {
+        const before = domain.get(edge.scope.parameter);
+        const range = before ? intersectRange(before, edge.scope) : edge.scope;
+        if (!range) continue;
+        domain = new Map(domain).set(range.parameter, range);
+      }
       if (seen.has(id)) {
         // Several artifacts may bind the same revision. Retain every forward
         // dependency without revisiting a node or following a cycle backwards.
         const target = byId.get(id);
-        if (target && target.depth > depth && edge.id !== target.edge.id)
+        enqueue(id, depth + 1, domain);
+        if (
+          target &&
+          target.depth > depth &&
+          edge.id !== target.edge.id &&
+          !target.additional?.some(other => other.edgeId === edge.id)
+        )
           (target.additional ??= []).push({ parent, edgeId: edge.id, kind: edge.kind });
         continue;
       }
@@ -86,7 +124,7 @@ export function impactTree(
       const step = { id, parent, edge, depth: depth + 1 };
       byId.set(id, step);
       steps.push(step);
-      queue.push(step);
+      enqueue(id, step.depth, domain);
     }
   }
   return steps;
@@ -120,8 +158,8 @@ export function withdrawalImpact(
   return impactTree(nodes, all, "binding:" + bindingId, citationsOf(nodes, all, bindingId, attemptId));
 }
 
-export function previewImpact(graph: GraphSnapshot, root: string) {
-  return impactTree(new Map(graph.nodes.map(n => [n.id, n])), graph.edges, root).map(
+export function previewImpact(graph: GraphSnapshot, root: string, scope?: ParameterRange) {
+  return impactTree(new Map(graph.nodes.map(n => [n.id, n])), graph.edges, root, [], scope).map(
     ({ id, parent, depth, edge, additional }) => ({ id, parent, depth, edgeId: edge.id, kind: edge.kind, additional }),
   );
 }

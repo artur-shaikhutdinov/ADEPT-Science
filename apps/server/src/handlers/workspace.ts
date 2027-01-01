@@ -1,12 +1,26 @@
 // The files, git state and terminals of an open project: `workspace.*`, `terminal.*`.
 import { randomUUID } from "node:crypto";
-import type { TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
+import { confirmGit, previewGit } from "../worktree-git.ts";
+import { checkpoints } from "../worktrees.ts";
+import {
+  removeWorktree,
+  previewWorktree,
+  createWorktree,
+  worktrees,
+  diffWorktree,
+  applyWorktree,
+  restoreCheckpoint,
+} from "../worktrees.ts";
+import { previewGitSkills, activateGitSkills, copyProjectSkill, skillCatalog, pinProjectSkill } from "../skills.ts";
+import { currentSkillPolicies, currentSkillPins } from "../../../../packages/domain/src/skill-selection.ts";
+import { ServiceError, type TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
 import type { GitSandboxProbeResult } from "../../../../packages/execution/src/index.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "../workspace.ts";
 import { unsubscribe, type ProjectHost, type RpcHandlers } from "./shared.ts";
 
-export type WorkspaceHost = ProjectHost<"root" | "trusted" | "terminals" | "terminalSubs"> & {
+export type WorkspaceHost = ProjectHost<"harness" | "root" | "trusted" | "terminals" | "terminalSubs" | "project"> & {
   gitSandboxProbe?: () => GitSandboxProbeResult;
+  hostDir: string;
 };
 
 export function workspaceHandlers(host: WorkspaceHost) {
@@ -16,6 +30,86 @@ export function workspaceHandlers(host: WorkspaceHost) {
   });
   return {
     mapped: {
+      "worktree.git.preview": ({ projectId, worktreeId }) =>
+        previewGit({ ...host.requireProject(projectId), hostDir: host.hostDir }, worktreeId),
+      "worktree.git.confirm": ({ projectId, requestId, ...decision }) => {
+        const rt = host.requireProject(projectId);
+        if (rt.harness.usesWorktree(decision.worktreeId))
+          throw new ServiceError("CONFIG_CONFLICT", "Close the experiment sessions first");
+        return confirmGit({ ...rt, hostDir: host.hostDir }, decision, requestId);
+      },
+      "worktree.checkpoints": ({ projectId }) => checkpoints(host.requireProject(projectId).project),
+      "worktree.apply": ({ projectId, requestId, ...selection }) =>
+        applyWorktree({ ...host.requireProject(projectId), hostDir: host.hostDir }, selection, requestId),
+      "worktree.restore": ({ projectId, requestId, checkpointId }) =>
+        restoreCheckpoint({ ...host.requireProject(projectId), hostDir: host.hostDir }, checkpointId, requestId),
+      "worktree.diff": ({ projectId, worktreeId }) =>
+        diffWorktree({ ...host.requireProject(projectId), hostDir: host.hostDir }, worktreeId),
+      "worktree.preview": ({ projectId, includeNew, excludeTracked }) => {
+        const { root, trusted } = host.requireProject(projectId);
+        return previewWorktree(root, trusted, includeNew, excludeTracked);
+      },
+      "worktree.remove": ({ projectId, requestId, ...target }) => {
+        const rt = host.requireProject(projectId);
+        if (rt.harness.usesWorktree(target.worktreeId))
+          throw new ServiceError("ATTEMPT_ACTIVE", "Close the worktree session first");
+        return removeWorktree({ ...rt, hostDir: host.hostDir }, target, requestId);
+      },
+      "worktree.list": ({ projectId }) => Array.from(worktrees(host.requireProject(projectId).project).values()),
+      "worktree.create": ({ projectId, requestId, ...selection }) => {
+        const { root, trusted, project } = host.requireProject(projectId);
+        return createWorktree(project, root, host.hostDir, trusted, requestId, selection);
+      },
+      "skill.library": async ({ projectId, command }) => {
+        const rt = host.requireProject(projectId);
+        if (!rt.trusted) throw new ServiceError("UNAUTHORIZED", "Trusted project required");
+        try {
+          if (command.kind === "activate") {
+            const ref = await activateGitSkills(host.hostDir, rt.project.projectId, command.reviewDigest);
+            return { kind: "activated" as const, commit: ref.commit };
+          }
+          const { reviewDigest, next, previous, changes, skills } = await previewGitSkills(
+            host.hostDir,
+            rt.project.projectId,
+            command.id,
+            command.remote,
+            command.allowCopy,
+          );
+          return {
+            kind: "preview" as const,
+            reviewDigest,
+            commit: next.commit,
+            previousCommit: previous?.commit,
+            previousCopy: previous?.allowCopy,
+            changes,
+            skills,
+          };
+        } catch {
+          // Never return Git command lines, local paths or credential helper output.
+          throw new ServiceError("CONFIG_CONFLICT", "Cannot verify library. Review the source and preview again.");
+        }
+      },
+      "skill.list": ({ projectId }) => {
+        const { root, project } = host.requireProject(projectId);
+        return skillCatalog(root, { hostDir: host.hostDir, projectId: project.projectId });
+      },
+      "skill.policies": ({ projectId }) => currentSkillPolicies(host.requireProject(projectId).project.events),
+      "skill.policy": ({ projectId, requestId, ...data }) => {
+        const { project } = host.requireProject(projectId);
+        project.commit({ type: "SkillPolicyChanged", requestId, data });
+        return currentSkillPolicies(project.events);
+      },
+      "skill.copy": ({ projectId, requestId, ...change }) => {
+        const { project, root, trusted } = host.requireProject(projectId);
+        if (!trusted) throw new ServiceError("UNAUTHORIZED", "Only trusted projects may receive a method copy");
+        return copyProjectSkill(project, root, host.hostDir, requestId, change);
+      },
+      "skill.pins": ({ projectId }) =>
+        Array.from(currentSkillPins(host.requireProject(projectId).project.events).values()),
+      "skill.pin": ({ projectId, requestId, ...change }) => {
+        const { project, root } = host.requireProject(projectId);
+        return pinProjectSkill(project, root, requestId, change, host.hostDir);
+      },
       "workspace.files.list": ({ projectId, dir }) => {
         const rt = host.requireProject(projectId);
         return { files: listWorkspaceFiles(rt.root, dir ?? "") };

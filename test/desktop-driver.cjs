@@ -355,6 +355,7 @@ function controls(action, payload) {
     leftRailToggleLabel: byId("toggle-left-rail")?.getAttribute("aria-label") ?? "",
     leftRailVisible: Boolean(byId("left-rail")),
     rightRailVisible: Boolean(byId("right-inspector")),
+    rightRailOverlay: Boolean(byId("right-inspector")?.matches(".pane-overlay-right, .pane-fullscreen-right")),
     narrowPanelsHint: Boolean(byId("narrow-panels-hint")),
     // Below 1280 px with the inspector open, the sidebar lies over the center with a backdrop.
     leftRailOverlay: Boolean(byId("left-rail")?.matches(".pane-overlay-left, .pane-fullscreen-left")),
@@ -424,7 +425,28 @@ function controls(action, payload) {
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),
+    environmentActive: byId("environment-active")?.textContent,
+    environmentPackages: byId("environment-packages")?.textContent,
+    notebookInteractive: byId("notebook-memory")?.matches(":enabled"),
+    notebookMemory: !!byId("notebook-stop-memory"),
+    notebookMemoryEnded: !!byId("notebook-memory-ended"),
+    notebookExploratory: !!byId("notebook-exploratory"),
+    notebookPrevious: byId("notebook-prev")?.matches(":enabled"),
+    notebookEngine: byId("notebook-engine")?.value,
+    notebookRunnable: byId("notebook-run-all")?.matches(":enabled"),
+    notebookResult: byId("notebook-result")?.textContent,
+    notebookFault: byId("notebook-fault")?.textContent,
+    notebookTrace: byId("notebook-trace-panel")?.textContent ?? "",
+    notebookCentered: !!byId("notebook-center")?.contains(byId("notebook-inspection")),
+    notebookSaved: byId("notebook-history")?.selectedOptions[0]?.textContent ?? "",
     notebookEmpty: byId("notebook-empty")?.textContent ?? "",
+    libraryReview: byId("library-confirm") ? byId("skill-review").textContent : "",
+    libraryActive: byId("library-active")?.textContent ?? "",
+    skillDialog: Boolean(byId("skill-dialog")),
+    skillTransferPreview: byId("skill-portability-preview")?.textContent ?? "",
+    skillPinReady: byId("skill-pin")?.disabled === false,
+    skillRunReady: byId("skill-run")?.disabled === false,
+    skillOutput: byId("skill-output")?.textContent ?? "",
     hasGraphFullscreen: Boolean(byId("graph-fullscreen-modal")),
     inspectorText: document.querySelector(".inspector")?.textContent ?? "",
     hasSelectedActions: Boolean(byId("selected-result-actions")),
@@ -655,12 +677,12 @@ async function drive() {
           kib: app.getAppMetrics().find(m => m.pid === win.webContents.getOSProcessId()).memory.workingSetSize,
         };
       } else if (parsed.action === "layoutE") {
-        const [w, h, z, locale, theme] = parsed.payload;
+        const [w, h, z, locale, theme, notebook] = parsed.payload;
         win.setContentSize(w, h);
         win.webContents.setZoomFactor(z);
         await pause(380);
         response = await win.webContents.executeJavaScript(`(()=>{
-          const e=document.querySelector('.paper-editor');
+          const e=document.querySelector('${notebook ? '[data-testid="notebook-center"]' : ".paper-editor"}');
           const root=document.documentElement;
           const rect=selector=>document.querySelector(selector).getBoundingClientRect();
           const top=rect('.topbar-right');
@@ -671,12 +693,20 @@ async function drive() {
               const box=b.getBoundingClientRect();
               return box.top<drawer.top-2 || box.bottom>drawer.bottom+2 || box.right>innerWidth+1;
             });
-          return { w:innerWidth,h:innerHeight,page:root.scrollWidth-innerWidth,theme:root.dataset.theme,
+          const hint=!!document.querySelector('[data-testid="narrow-panels-hint"]');
+          const cell=e.querySelector('[data-testid="notebook-markdown"]');
+          if(cell && innerHeight<450) cell.scrollIntoView({block:"center"});
+          else if(cell) e.scrollIntoView({block:"start"});
+          return { hint,w:innerWidth,h:innerHeight,page:root.scrollWidth-innerWidth,theme:root.dataset.theme,
             locale:root.lang,editor:e.clientWidth,overflow:e.scrollWidth-e.clientWidth,buttons:buttons.length,collision };
         })()`);
         if (/^(en|ru)$/.test(locale) && /^(dark|light)$/.test(theme))
           await fs.writeFile(
-            path.resolve("release/e-layout/" + [Number(w), Number(h), Number(z), locale, theme].join("-") + ".png"),
+            path.resolve(
+              (notebook ? "release/v064-layout/" : "release/e-layout/") +
+                [Number(w), Number(h), Number(z), locale, theme].join("-") +
+                ".png",
+            ),
             (await win.webContents.capturePage()).toPNG(),
           );
       } else if (parsed.action === "captureHarnesses") {
@@ -689,6 +719,34 @@ async function drive() {
           (await win.webContents.capturePage()).toPNG(),
         );
         response = {};
+      } else if (parsed.action === "previewNotebook") {
+        response = await win.webContents.executeJavaScript(`(async () => {
+          const input = document.querySelector('[data-testid="notebook-empty"] input[type=file]');
+          const transfer = new DataTransfer();
+          const source = JSON.stringify({
+            nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [
+              { id: 'a', cell_type: 'code', metadata: { trusted: true }, execution_count: 1,
+                source: 'print(42)', outputs: [{ output_type: 'display_data', metadata: {},
+                  data: { 'text/plain': 'result=42', 'text/html': '<img id="unexpected-notebook-image">' } }] },
+              { id: 'b', cell_type: 'markdown', metadata: {}, source: '**second cell** $x^2$ <img src=external> ![link](https://example.invalid/missing)' }
+            ]
+          });
+          transfer.items.add(new File([source], 'sample.ipynb'));
+          input.files = transfer.files;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          for (let i = 0; i < 100; i++) {
+            const card = document.querySelector('[data-testid="notebook-inspection"]');
+            if (card) {
+              const first = card.textContent;
+              const image = Boolean(card.querySelector('img'));
+              card.querySelector('button[aria-label="Next cell"]').click();
+              await new Promise(resolve => setTimeout(resolve, 50));
+              return { first, image, second: card.textContent, math: !!card.querySelector(".notebook-markdown .katex"), unsafe:!!card.querySelector(".notebook-markdown img, .notebook-markdown script") };
+            }
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          throw new Error('Notebook preview did not open');
+        })()`);
       } else if (parsed.action === "legacyStorage") {
         // What the storage migration (#49) copied: localStorage keys and outbox entries visible at this origin.
         response = await win.webContents.executeJavaScript(`(async (keys) => {

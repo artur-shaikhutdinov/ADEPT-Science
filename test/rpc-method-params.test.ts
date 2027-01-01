@@ -788,6 +788,57 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["an empty path", { src: root, dest: "" }, /dest path is required/],
     ["a path in a list", { src: root, dest: [fresh] }, /dest path is required/],
   ],
+  "notebook.run": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.runs": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.result": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.propose": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.capture": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.cancel": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "environment.manage": ({ projectId }) => [
+    ["missing command", { projectId }, /object/i],
+    [
+      "invalid engine",
+      { projectId, command: { engine: "shell", operationId: projectId, action: { kind: "plan" } } },
+      /invalid/i,
+    ],
+  ],
+  "notebook.session": onlyProjectRows,
+  "environment.list": onlyProjectRows,
+  "notebook.history": onlyProjectRows,
+  "notebook.read": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.upload": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.discard": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
+  "notebook.save": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing fields", { projectId }, /string|uuid/i],
+  ],
   "project.notebook": () => NO_OBJECT,
   "journal.subscribe": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
@@ -1305,6 +1356,66 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["a path that is a number", { projectId, path: 5 }, /File path is required/],
   ],
   "workspace.git.status": onlyProjectRows,
+  "skill.library": ({ projectId }) => [
+    ["missing command", { projectId }, /object/i],
+    ["invalid review", { projectId, command: { kind: "activate", reviewDigest: "short" } }, /invalid|sha|digest/i],
+  ],
+  "skill.list": onlyProjectRows,
+  "skill.policies": onlyProjectRows,
+  "skill.policy": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing policy", { projectId }, /string|uuid/i],
+  ],
+  "skill.copy": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing pin", { projectId }, /string|uuid/i],
+  ],
+  "skill.pins": onlyProjectRows,
+  "worktree.git.preview": ({ projectId }) => [["bad id", { projectId, worktreeId: "no" }, /uuid/i]],
+  "worktree.git.confirm": ({ projectId }) => [["bad id", { projectId, worktreeId: "no" }, /uuid/i]],
+  "worktree.preview": onlyProjectRows,
+  "worktree.checkpoints": onlyProjectRows,
+  "worktree.apply": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["bad id", { projectId, requestId: "x", worktreeId: "../" }, /uuid/i],
+  ],
+  "worktree.restore": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["bad checkpoint", { projectId, requestId: "x", checkpointId: "../" }, /uuid/i],
+  ],
+  "worktree.diff": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["invalid worktree", { projectId, worktreeId: "../other" }, /uuid/i],
+  ],
+  "worktree.remove": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing snapshot", { projectId }, /string|uuid/i],
+  ],
+  "worktree.list": onlyProjectRows,
+  "worktree.create": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing review", { projectId, requestId: "new" }, /reviewDigest|string/i],
+  ],
+  "science.lean.check": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing proof", { projectId }, /string|attemptId|uuid/i],
+  ],
+  "science.lean.latest": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing proof", { projectId }, /string|attemptId/i],
+  ],
+  "skill.runUnits": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    [
+      "missing input",
+      { projectId, requestId: "run", pinEventId: "f13b80c5-bf33-4c4b-a260-5b5e16dcf33e" },
+      /input|object/i,
+    ],
+  ],
+  "skill.pin": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["missing pin", { projectId, requestId: "pin", expectedEventId: null }, /pin|object/i],
+  ],
   "workspace.diff.turn": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", {}, /projectId is required/],
@@ -1375,6 +1486,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
   },
   "project.evidence": evidenceRows,
   "graph.evidence.get": evidenceRows,
+  "graph.scope.update": ({ projectId }) => [["missing request", { projectId }, /requestId is required/]],
   "graph.impact": ({ projectId }) => {
     const nodeId = "attempt:R0";
     return [

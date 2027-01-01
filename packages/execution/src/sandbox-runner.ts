@@ -8,7 +8,7 @@ import {
   type SandboxReport,
   type ScriptRuntime,
 } from "../../contracts/src/index.ts";
-import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
+import { prepareSandboxSpawn, probeSandbox, type SandboxSpawnSpec } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
 import {
   classifyScopedExit,
@@ -109,7 +109,21 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
         ADEPT_INPUT_JSON: containerInputPath,
       },
     });
-    return await new Promise<SandboxedScriptRunResult>((resolve, reject) => {
+    return await executeSandboxedOnce(spec, grant);
+  } finally {
+    cleanupDirectory(runDir);
+  }
+}
+
+export function executeSandboxedOnce<T extends ScriptRuntime | "lean" | "julia" | "r">(
+  spec: SandboxSpawnSpec & { runtimeInfo: { runtime: T; exe: string; version: string } },
+  grant: SandboxGrant,
+  signal?: AbortSignal,
+  observeStdout?: (bytes: Buffer) => void,
+) {
+  signal?.throwIfAborted();
+  return new Promise<Omit<SandboxedScriptRunResult, "runtimeInfo"> & { runtimeInfo: typeof spec.runtimeInfo }>(
+    (resolve, reject) => {
       const child = spawn(spec.command, spec.args, {
         cwd: spec.cwd,
         env: spec.env,
@@ -172,6 +186,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
           })
         : null;
 
+      signal?.addEventListener("abort", killTree, { once: true });
       const timer = setTimeout(() => {
         timedOut = true;
         killTree();
@@ -186,6 +201,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
           return;
         }
         target.push(chunk);
+        if (target === stdoutChunks) observeStdout?.(chunk);
       };
 
       child.stdout?.on("data", (c: Buffer) => onChunk(stdoutChunks, c));
@@ -197,6 +213,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
       child.on("error", err => {
         if (settled) return;
         settled = true;
+        signal?.removeEventListener("abort", killTree);
         clearTimeout(timer);
         scopeMonitor?.finish();
         reject(err);
@@ -205,6 +222,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
       child.on("close", (code, sig) => {
         if (settled) return;
         settled = true;
+        signal?.removeEventListener("abort", killTree);
         clearTimeout(timer);
         const scope = scopeMonitor?.finish();
         if (scope?.leftover.length) onChunk(stderrChunks, scope.leftover);
@@ -221,6 +239,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
             : null;
         const sandbox = reportForObservation(spec.report, scope?.observation);
         if (sandbox !== spec.report) resetLinuxProbeCache();
+        if (signal?.aborted) return reject(signal.reason);
         resolve({
           stdout: Buffer.concat(stdoutChunks),
           stderr: Buffer.concat(stderrChunks),
@@ -235,8 +254,6 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
           runtimeInfo: spec.runtimeInfo,
         });
       });
-    });
-  } finally {
-    cleanupDirectory(runDir);
-  }
+    },
+  );
 }

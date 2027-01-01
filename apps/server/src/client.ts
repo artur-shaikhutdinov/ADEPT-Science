@@ -407,7 +407,10 @@ export async function ensureHost(
       startupError = e.message;
     });
     child.on("message", m => {
-      if (typeof m === "string") startupError = m;
+      if (typeof m !== "string") return;
+      startupError = m;
+      // Acknowledge delivery before the failing daemon exits and closes its Windows pipe.
+      if (child.connected) child.disconnect();
     });
     // The holder of the lock is either about to answer below, or it is stopping and the next daemon can take over.
     child.on("exit", (code, signal) => {

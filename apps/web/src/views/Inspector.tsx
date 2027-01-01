@@ -1,6 +1,7 @@
 import type React from "react";
 import { useShallow } from "zustand/react/shallow";
 import { RightInspector } from "../components/RightInspector.tsx";
+import { WorktreePanel } from "../components/WorktreePanel.tsx";
 import type { Locale } from "../i18n/index.ts";
 import { openCrossReview } from "../lib/crossReviewCommands.ts";
 import type { WindowCommands } from "../lib/windowCommands.ts";
@@ -49,6 +50,17 @@ export function Inspector({ commands, client, locale, connected, importSignal, q
 
   return (
     <RightInspector
+      worktrees={
+        activeProjectId && connected ? (
+          <WorktreePanel
+            key={activeProjectId}
+            project={activeProjectId}
+            dispatch={dispatch}
+            locale={locale}
+            refresh={() => void commands.refreshWorkspace()}
+          />
+        ) : null
+      }
       scienceEpoch={view.scienceEpoch}
       dataClient={client}
       importSignal={importSignal}

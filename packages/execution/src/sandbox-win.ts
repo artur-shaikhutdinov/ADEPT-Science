@@ -293,7 +293,7 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
 }
 
 export function buildWindowsSpawn(opts: {
-  runtime: "python" | "node" | "tectonic";
+  runtime: "python" | "node" | "tectonic" | "lean" | "julia" | "r";
   runtimeExe: string;
   runtimeArgs: string[];
   entrypointLogical: string;
@@ -346,9 +346,16 @@ export function buildWindowsSpawn(opts: {
     ...env,
     // A packaged host uses the Electron executable as the Node runtime.
     ...(opts.runtime === "node" && process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+    // R cli checks this Windows variable when stopping its progress thread.
+    PROCESSOR_ARCHITECTURE: process.arch === "arm64" ? "ARM64" : process.arch === "ia32" ? "x86" : "AMD64",
     WINDIR: systemRoot,
     COMSPEC: process.env.ComSpec || path.join(systemRoot, "System32", "cmd.exe"),
-    PATH: [path.dirname(executable), path.join(systemRoot, "System32"), systemRoot].join(";"),
+    PATH: [
+      path.dirname(executable),
+      ...(opts.runtime === "r" ? [path.join(attemptIn, "Library", "bin")] : []),
+      path.join(systemRoot, "System32"),
+      systemRoot,
+    ].join(";"),
     ADEPT_INPUT_DIR: attemptIn,
     ADEPT_OUTPUT_DIR: attemptOut,
     PYTHONPATH: attemptIn,
@@ -371,6 +378,9 @@ export function buildWindowsSpawn(opts: {
     if (opts.runtime === "python") {
       const dirs = new Set([path.dirname(executable), path.dirname(fs.realpathSync(executable))]);
       for (const dir of dirs) if (dir !== probedPythonDir) helperArgs.push("--ro", dir);
+    } else if (opts.runtime === "lean") {
+      const bin = path.dirname(executable);
+      helperArgs.push("--ro", bin, "--ro", path.join(path.dirname(bin), "lib", "lean"));
     } else if (executable !== runtimeExe) {
       helperArgs.push("--ro", path.dirname(executable));
     }

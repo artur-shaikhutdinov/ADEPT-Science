@@ -50,6 +50,11 @@
   line-height: 1.6;
   background: var(--bg-surface);
 }
+.notebook-markdown .p-preview {
+  height: auto;
+  max-height: 35vh;
+  overflow-wrap: anywhere;
+}
 .p-preview table {
   border-collapse: collapse;
   width: 100%;

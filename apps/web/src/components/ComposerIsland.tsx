@@ -74,6 +74,7 @@ type Props = {
   onSteerTurn: () => void;
   onCancelTurn: () => void;
   openImport: () => void;
+  openSkills?: () => void;
   onQuickOscillator: () => void;
   onQuickChecks: () => void;
   onQuickCrossReview: () => void;
@@ -359,6 +360,18 @@ export function ComposerIsland(props: Props) {
                     }}
                   >
                     ＋ {t("common.importData")}
+                  </button>
+                  <button
+                    type="button"
+                    className="list-item"
+                    data-testid="open-skills"
+                    disabled={!props.openSkills || !props.connected}
+                    onClick={() => {
+                      setActionsOpen(false);
+                      props.openSkills?.();
+                    }}
+                  >
+                    {t("skills.title")}
                   </button>
                   <button
                     type="button"

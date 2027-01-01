@@ -11,7 +11,7 @@ import { makeSessionKey, type ThreadSessionRegistry } from "./sessionRegistry.ts
 // Turns of agents. Each names its chat and its agent, so nothing here depends on what is open.
 
 /** The agent of a turn. An empty `model` is the default one of the agent. */
-export type TurnAgent = { profileId: string; model: string; permissionMode: PermissionMode };
+export type TurnAgent = { worktreeId?: string; profileId: string; model: string; permissionMode: PermissionMode };
 
 type Message = Pick<
   RpcParamsOf<"harness.turn.send">,
@@ -19,16 +19,23 @@ type Message = Pick<
 >;
 
 export const sessionKeyOf = (projectId: string, threadId: string, agent: TurnAgent) =>
-  makeSessionKey(projectId, threadId, agent.profileId, agent.model, agent.permissionMode);
+  makeSessionKey(projectId, threadId, agent.profileId, agent.model, agent.permissionMode, agent.worktreeId);
 
 /** The session of the chat with this agent, which may still run, or a new one. */
 const startSession = async (
   { send }: Command,
   registry: ThreadSessionRegistry,
   threadId: string,
-  { profileId, model, permissionMode }: TurnAgent,
+  { profileId, model, permissionMode, worktreeId }: TurnAgent,
 ) => {
-  const params = { threadId, profileId, model: model || null, permissionMode, allowUnverifiedAuth: true };
+  const params = {
+    ...(worktreeId ? { worktreeId } : {}),
+    threadId,
+    profileId,
+    model: model || null,
+    permissionMode,
+    allowUnverifiedAuth: true,
+  };
   const { sessionId, origin, effectiveTransport } = await send("harness.session.start", params);
   // An agent that is started anew for each turn never knows the one before.
   if (origin === "new" || effectiveTransport === "stream-json") registry.unaware.add(sessionId);
@@ -130,6 +137,7 @@ export async function approvePlan(
     const source = sessions.find(session => session.sessionId === plan.sessionId);
     if (
       !source ||
+      source.worktreeId !== agent.worktreeId ||
       source.profileId !== agent.profileId ||
       source.model !== (agent.model || null) ||
       source.permissionMode !== agent.permissionMode ||

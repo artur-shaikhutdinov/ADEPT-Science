@@ -1,3 +1,5 @@
+import { leanTarget, type LeanView } from "../lean.ts";
+import { unitSkillInputSchema, type UnitSkillReceipt } from "../skills.ts";
 import { z } from "zod";
 import {
   CALIBRATION_MODELS,
@@ -88,6 +90,23 @@ const oscillatorUnits = [
 export type CasVerifyResult = { passed: boolean } & Partial<OscillatorCasResult & IdentityCasResult>;
 
 export const scienceMethods = {
+  "science.lean.check": returns<LeanView>()({
+    params: leanTarget.extend({ projectId, requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "REQUEST_ID_REUSED", "INVALID_REQUEST"],
+  }),
+  "science.lean.latest": returns<LeanView | null>()({
+    params: leanTarget.extend({ projectId }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT"],
+  }),
+  "skill.runUnits": returns<UnitSkillReceipt>()({
+    params: z.strictObject({
+      projectId,
+      requestId: requiredText("requestId").pipe(z.string().max(160)),
+      pinEventId: z.uuid(),
+      input: unitSkillInputSchema,
+    }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
   // The calculations refuse unknown fields: with a misspelled `massKG` they would run with the default mass. A field of
   // the other mode is refused too, as in the tools of the agents: the answer would be about something that nobody asked.
   "science.env": returns<ScienceEnvironment>()({ params: z.strictObject({}), errors: [] }),
@@ -251,6 +270,9 @@ export const scienceMethods = {
     errors: [
       "PROJECT_NOT_OPEN",
       "ATTEMPT_NOT_FOUND",
+      "UNAUTHORIZED",
+      "CONFIG_CONFLICT",
+      "INVALID_REQUEST",
       "REPRODUCIBILITY_FAILED",
       "REQUEST_ID_REUSED",
       "EXTERNAL_DATA_MISSING",

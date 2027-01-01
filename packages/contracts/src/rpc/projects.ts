@@ -1,3 +1,12 @@
+import { environmentCommand, type EnvironmentReply } from "../notebook.ts";
+import {
+  parameterSetting,
+  snapshotName,
+  batchSchema,
+  type NotebookEnvironment,
+  type NotebookRun,
+} from "../notebook.ts";
+import { notebookChunk, notebookLimit, notebookSaveSchema, type NotebookVersion } from "../notebook.ts";
 import { z } from "zod";
 import {
   identifier,
@@ -192,7 +201,99 @@ export const projectsMethods = {
     params: z.object({ src: requiredText("src path"), dest: requiredText("dest path") }),
     errors: ["CORRUPT_STORE", "PROJECT_TOO_NEW"],
   }),
-  /** The notebook trace that ships with the app. */
+  "environment.manage": returns<EnvironmentReply>()({
+    localOnly: "Local only",
+    params: z.strictObject({ projectId, command: environmentCommand }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "INVALID_REQUEST", "CONFIG_CONFLICT"],
+  }),
+  "notebook.session": returns<import("../notebook.ts").KernelSession | null>()({
+    params: z.strictObject({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "environment.list": returns<{ trusted: boolean; profiles: NotebookEnvironment[] }>()({
+    params: z.strictObject({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "notebook.run": returns<NotebookRun>()({
+    params: batchSchema.extend({ projectId, requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "INVALID_REQUEST", "UNAUTHORIZED", "REQUEST_ID_REUSED"],
+  }),
+  "notebook.runs": returns<NotebookRun[]>()({
+    params: z.strictObject({ projectId, versionId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "notebook.result": returns<NotebookRun>()({
+    params: z.strictObject({ projectId, versionId: z.uuid(), runId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "INVALID_REQUEST"],
+  }),
+  "notebook.propose": returns<{ attemptId: string; bindingId: string }>()({
+    params: z.strictObject({
+      projectId,
+      versionId: z.uuid(),
+      runId: z.uuid(),
+      requestId: z.uuid(),
+      replaces: z
+        .string()
+        .regex(/^NB-[a-f0-9-]{36}$/)
+        .optional(),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "INVALID_REQUEST", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
+  }),
+  "notebook.capture": returns<NotebookVersion>()({
+    params: z.strictObject({
+      projectId,
+      versionId: z.uuid(),
+      runId: z.uuid(),
+      requestId: z.uuid(),
+      name: snapshotName.optional(),
+      parameter: parameterSetting.optional(),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "INVALID_REQUEST", "REQUEST_ID_REUSED"],
+  }),
+  "notebook.cancel": returns<boolean>()({
+    params: z.strictObject({ projectId, runId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "notebook.history": returns<NotebookVersion[]>()({
+    params: z.strictObject({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "notebook.upload": returns<number>()({
+    params: z.strictObject({
+      projectId,
+      uploadId: z.uuid(),
+      offset: z
+        .number()
+        .int()
+        .nonnegative()
+        .max(notebookLimit - notebookChunk),
+      base64: z
+        .string()
+        .min(1)
+        .max(Math.ceil(notebookChunk / 3) * 4),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "INVALID_REQUEST"],
+  }),
+  "notebook.discard": returns<boolean>()({
+    params: z.strictObject({ projectId, uploadId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "notebook.save": returns<NotebookVersion>()({
+    params: notebookSaveSchema.extend({ projectId, uploadId: z.uuid(), requestId: z.uuid() }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT", "INVALID_REQUEST", "REQUEST_ID_REUSED"],
+  }),
+  "notebook.read": returns<string>()({
+    params: z.strictObject({
+      projectId,
+      eventId: z.uuid(),
+      offset: z
+        .number()
+        .int()
+        .nonnegative()
+        .max(notebookLimit - 1),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "CONFIG_CONFLICT"],
+  }),
   "project.notebook": returns<({ id: string } & ReturnType<typeof provenance>)[]>()({
     params: z.object({}),
     errors: [],

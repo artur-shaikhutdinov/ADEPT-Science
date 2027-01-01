@@ -441,3 +441,20 @@ test("project.rerunVerify: refusals, the request ID of the record, and calibrati
   assert.deepEqual([record.passed, record.environmentMatched, record.observedValue], [true, true, 3]);
   assert.equal(record.sandboxDriver, "science-worker-isolated");
 });
+
+test("graph.scope.update guards the revision and retries return the same receipt", async t => {
+  const { call, refused } = await graphHost(t);
+  const { sequence, nodes } = await call("graph.snapshot");
+  const change = {
+    action: "add",
+    from: nodes[0].id,
+    to: nodes[1].id,
+    kind: "refines",
+    scope: { parameter: "mass/kg", lower: 0, upper: 1 },
+  } as const;
+  const input = { requestId: "scope-update", expectedSequence: sequence, change };
+  const receipt = await call("graph.scope.update", input);
+  assert.deepEqual(receipt, { sequence: sequence + 1 });
+  assert.deepEqual(await call("graph.scope.update", input), receipt);
+  assert.equal((await refused("graph.scope.update", { ...input, requestId: "different" }))[0], "CONFIG_CONFLICT");
+});

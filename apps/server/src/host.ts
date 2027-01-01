@@ -1,4 +1,5 @@
 import { Zotero } from "./zotero.ts";
+import { kernelBusy, stopKernel } from "./kernel.ts";
 import { cancelDataForHostStop, recoverDataStaging, hasActiveData } from "./data.ts";
 import { setHostKey } from "./dataLinks.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
@@ -219,6 +220,7 @@ const HOST_STOP_LIMIT_MS = 5000;
 
 /** Whether the project has work that closing it would break off. The user has to wait for it or cancel it first. */
 const isBusy = (rt: ProjectRuntime) =>
+  kernelBusy(rt.project) ||
   hasActiveData(rt.project) ||
   rt.demoBusy ||
   rt.lateWrites > 0 ||
@@ -342,7 +344,11 @@ export class HostServer {
       getKeychainRefsSafe: () => this.getKeychainRefsSafe(),
       allowTestDirective: options.allowTestDirective === true,
     });
-    const harness = harnessHandlers({ ...this.handlerHost, broadcastInbox: () => this.broadcastInbox() });
+    const harness = harnessHandlers({
+      ...this.handlerHost,
+      hostDir: this.hostDir,
+      broadcastInbox: () => this.broadcastInbox(),
+    });
     const profiles = profilesHandlers({
       ...this.handlerHost,
       profiles: this.profiles,
@@ -364,11 +370,12 @@ export class HostServer {
       ...this.projectMethods.mapped,
       ...samples.mapped,
       ...this.exec.mapped,
-      ...workspaceHandlers({ ...this.handlerHost, gitSandboxProbe: options.gitSandboxProbe }).mapped,
+      ...workspaceHandlers({ ...this.handlerHost, hostDir: this.hostDir, gitSandboxProbe: options.gitSandboxProbe })
+        .mapped,
       ...settings.mapped,
       ...profiles.mapped,
       ...graphHandlers(this.handlerHost).mapped,
-      ...scienceHandlers(this.handlerHost).mapped,
+      ...scienceHandlers({ ...this.handlerHost, hostDir: this.hostDir }).mapped,
       ...dataHandlers(this.handlerHost).mapped,
       ...comparisonHandlers({ ...this.handlerHost, projects: this.projects }).mapped,
       ...libraryHandlers(this.handlerHost).mapped,
@@ -1069,6 +1076,7 @@ export class HostServer {
     science: this.science,
   };
   private readonly projectMethods = projectsHandlers({
+    getHostDir: () => this.hostDir,
     ...this.handlerHost,
     openProject: (root, options) => this.openProject(root, options),
     closeProject: id => this.closeProject(id),
@@ -1177,6 +1185,7 @@ export class HostServer {
         rt.jobs.cancelForHostStop(deadline),
         cancelTexForHostStop(rt, deadline),
         cancelDataForHostStop(rt.project, deadline),
+        stopKernel(rt.project, deadline),
       ]),
     );
     for (const rt of [...this.projects.values()]) {

@@ -1,3 +1,4 @@
+import { scienceAccess, revokeScienceAccess } from "./mcp-access.ts";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -92,6 +93,7 @@ type LiveSession = {
   manualModelPin: boolean;
   accountKey: string;
   cwd: string;
+  worktree?: StartSessionInput["worktree"];
   /**
    * What a process of this agent gets if it starts now. Throws APPROVAL_REQUIRED when the agent may not have its keys any
    * more, and HARNESS_UNAVAILABLE when it is switched off.
@@ -167,6 +169,7 @@ export type StartSessionInput = {
   permissionMode?: PermissionMode;
   parentSessionId?: string | null;
   cwd?: string;
+  worktree?: { id: string; directory: string; validate: () => Promise<void> };
   ownerClientId?: string | null;
   allowUnverifiedAuth?: boolean;
   resumeThreadId?: string;
@@ -387,6 +390,7 @@ async function ended(work: Promise<unknown>, limitMs: number): Promise<void> {
 /** The session ends or the caller has an error of its own, so nobody else would hear that the agent may still run. */
 async function closeAgent(transport: HarnessTransportHandle, sessionId: string): Promise<void> {
   try {
+    revokeScienceAccess(transport);
     await transport.close();
   } catch (err) {
     logFailure("AGENT_NOT_ENDED", `The agent of session ${sessionId} may still run`, err);
@@ -848,7 +852,14 @@ export class HarnessManager {
     });
   }
 
+  usesWorktree(id: string) {
+    return Array.from(this.sessions.values()).some(s => s.worktree?.id === id);
+  }
   async startSession(input: StartSessionInput): Promise<StartedSession> {
+    if (input.parentSessionId && this.project.sessions.get(input.parentSessionId)?.worktreeId !== input.worktree?.id)
+      throw new ServiceError("SANDBOX_DENIED", "Delegate cannot switch worktree");
+    if (input.worktree && (input.cwd || input.isBlindReview || input.resumeThreadId || !input.threadId))
+      throw new ServiceError("INVALID_REQUEST", "Invalid worktree session");
     this.project.assertHealthy();
     if (!input.isBlindReview) {
       const { threadId, sessionId, parentSessionId, cwd, resumeThreadId } = input;
@@ -874,7 +885,7 @@ export class HarnessManager {
     const model = input.model?.trim() || null;
     const { profile, policy } = this.enabledProfile(profileId);
     const permissionMode = validatePermissionMode(input.permissionMode ?? this.defaultMode(null, policy));
-    const key = JSON.stringify([threadId, profileId, model, permissionMode]);
+    const key = JSON.stringify([threadId, profileId, model, permissionMode, input.worktree?.id]);
     // The window may have been loaded again while its session was starting.
     for (let starting; (starting = this.startingChats.get(key));) await starting;
 
@@ -882,6 +893,7 @@ export class HarnessManager {
     const ofChat = [...this.project.sessions.values()].filter(
       session =>
         session.threadId === threadId &&
+        session.worktreeId === input.worktree?.id &&
         session.profileId === profileId &&
         session.model === model &&
         !session.parentSessionId &&
@@ -896,7 +908,7 @@ export class HarnessManager {
           !session.transport.gone &&
           !session.reviewFolder &&
           session.profile === profile &&
-          session.cwd === path.resolve(this.project.root),
+          session.cwd === path.resolve(input.worktree?.directory ?? this.project.root),
       );
     if (live) {
       // As for a new one: since its start the ceiling may have been lowered, or the approval of a key revoked.
@@ -1004,7 +1016,7 @@ export class HarnessManager {
     }
 
     const requestId = input.requestId || `session/${sessionId}/start`;
-    const cwd = reviewFolder?.dir ?? path.resolve(input.cwd ?? this.project.root);
+    const cwd = reviewFolder?.dir ?? path.resolve(input.worktree?.directory ?? input.cwd ?? this.project.root);
     const accountKey = profile.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
     const manualModelPin = Boolean(input.model && input.model.trim());
     const profileDefaultModel = policy?.profileModelDefaults?.[profile.id]?.defaultModel ?? null;
@@ -1040,8 +1052,47 @@ export class HarnessManager {
       try {
         // An agent that is restarted for another model gets the mode the session has now.
         const mode = live?.permissionMode ?? permissionMode;
+        let boundServers: typeof mcp.servers = [];
+        if (input.worktree) await input.worktree.validate();
+        if (
+          probe.effectiveTransport === "acp" &&
+          mcp.servers.length &&
+          (input.worktree || cwd === path.resolve(this.project.root))
+        ) {
+          const parent = parentSessionId ? this.sessions.get(parentSessionId) : undefined;
+          const grant = await scienceAccess(
+            tr,
+            {
+              projectId: this.project.projectId,
+              sessionId,
+              threadId: threadId ?? null,
+              parentSessionId,
+              worktreeId: input.worktree?.id ?? null,
+            },
+            () => {
+              const current = this.sessions.get(sessionId);
+              return (
+                !!current &&
+                !current.closing &&
+                !current.reviewFolder &&
+                current.transport === tr &&
+                current.threadId === threadId &&
+                current.cwd === cwd &&
+                current.worktree?.id === input.worktree?.id &&
+                !current.transport.gone &&
+                (!parentSessionId ||
+                  (!!parent &&
+                    this.sessions.get(parentSessionId) === parent &&
+                    !parent.closing &&
+                    !parent.reviewFolder))
+              );
+            },
+          );
+          secretValues.push(grant.ADEPT_MCP_TOKEN);
+          boundServers = mcp.servers.map(s => ({ ...s, env: { ...s.env, ADEPT_PROJECT_ROOT: cwd, ...grant } }));
+        }
         const started = await tr.start(cwd, overrideModel, mode, {
-          mcpServers: mcp.servers,
+          mcpServers: boundServers,
           ...(mcp.configPath ? { mcpConfigPath: mcp.configPath } : {}),
           // One that is restarted goes on with what it has got by now.
           ...(threadId && live
@@ -1133,6 +1184,7 @@ export class HarnessManager {
       manualModelPin,
       accountKey,
       cwd,
+      ...(input.worktree ? { worktree: input.worktree } : {}),
       agentEnv,
       transportFactory: createAndStartTransport,
       permissionMode,
@@ -1162,6 +1214,7 @@ export class HarnessManager {
         requestId,
         type: "SessionStarted",
         data: {
+          ...(input.worktree ? { worktreeId: input.worktree.id } : {}),
           sessionId,
           profileId: profile.id,
           provider: profile.id,
@@ -1237,6 +1290,13 @@ export class HarnessManager {
   async sendTurn(input: SendTurnInput, { queued = false } = {}) {
     this.project.assertHealthy();
     const live = this.openSession(input.sessionId);
+    if (live.worktree) {
+      if (input.threadId && input.threadId !== live.threadId)
+        throw new ServiceError("INVALID_REQUEST", "Thread does not own this worktree session");
+      await live.worktree.validate();
+      if (this.openSession(input.sessionId) !== live)
+        throw new ServiceError("HARNESS_UNAVAILABLE", "Worktree session changed");
+    }
     if (live.activeTurnId) {
       throw new ServiceError("ATTEMPT_ACTIVE", "Session already has an active turn: " + live.activeTurnId);
     }
@@ -2034,6 +2094,7 @@ export class HarnessManager {
       !target ||
       target.activeTurnId ||
       (boundSessionId !== plan.sessionId && this.sessions.has(plan.sessionId)) ||
+      target.worktree?.id !== source.worktreeId ||
       target.profile.id !== source.profileId ||
       target.model !== source.model ||
       target.permissionMode !== this.currentMode(source) ||
@@ -2314,6 +2375,7 @@ export class HarnessManager {
 
   private async endSession(live: LiveSession, reason: string, cancelTurn: boolean): Promise<void> {
     const { sessionId } = live;
+    revokeScienceAccess(live.transport);
     const waiting = live.turnQueue.splice(0);
     if (waiting.length) this.queueChanged(live);
     for (const { input } of waiting) this.notSent(live, input, reason);

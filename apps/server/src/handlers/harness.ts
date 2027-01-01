@@ -2,6 +2,9 @@
 // `harness.turn.*`, `harness.lease.*`, `harness.approval.*`, `harness.plan.*`, `harness.events.subscribe` and
 // `harness.wire.*`. The harness manager checks the permission mode; a handler only names the client that asks. Not here: the
 // agents themselves and their models (profiles.ts), and the end of the two subscriptions (projects.ts).
+import { inWorktree } from "../worktrees.ts";
+import { ServiceError } from "../../../../packages/contracts/src/index.ts";
+import type { StartSessionInput } from "../../../../packages/harness/src/manager.ts";
 import type {
   ChatsSaving,
   NormalizedTurnEvent,
@@ -10,8 +13,11 @@ import type {
 } from "../../../../packages/contracts/src/index.ts";
 import { subscribeAfterAnswer, type ProjectHost, type RpcHandlers } from "./shared.ts";
 
-export type HarnessHost = ProjectHost<"harness" | "harnessEventSubs" | "harnessWireSubs" | "threads"> & {
+export type HarnessHost = ProjectHost<
+  "project" | "root" | "trusted" | "harness" | "harnessEventSubs" | "harnessWireSubs" | "threads"
+> & {
   /** Sends the inbox items of all open projects to its subscribers. */
+  hostDir: string;
   broadcastInbox: () => void;
 };
 
@@ -78,19 +84,39 @@ export function harnessHandlers(host: HarnessHost) {
       },
       "harness.session.start": async (p, { conn }) => {
         const rt = host.requireProject(p.projectId);
-        return await rt.harness.startSession({
-          sessionId: p.sessionId ?? undefined,
-          requestId: p.requestId ?? undefined,
-          ...(p.threadId ? { threadId: p.threadId } : {}),
-          profileId: p.profileId,
-          model: p.model ?? null,
-          permissionMode: p.permissionMode ?? undefined,
-          parentSessionId: p.parentSessionId ?? null,
-          cwd: p.cwd ?? undefined,
-          ownerClientId: conn.clientId,
-          allowUnverifiedAuth: p.allowUnverifiedAuth ?? false,
-          ...(p.resumeThreadId ? { resumeThreadId: p.resumeThreadId } : {}),
-        });
+        const launch = (worktree?: StartSessionInput["worktree"]) =>
+          rt.harness.startSession({
+            ...(worktree ? { worktree } : {}),
+            sessionId: p.sessionId ?? undefined,
+            requestId: p.requestId ?? undefined,
+            ...(p.threadId ? { threadId: p.threadId } : {}),
+            profileId: p.profileId,
+            model: p.model ?? null,
+            permissionMode: p.permissionMode ?? undefined,
+            parentSessionId: p.parentSessionId ?? null,
+            cwd: p.cwd ?? undefined,
+            ownerClientId: conn.clientId,
+            allowUnverifiedAuth: p.allowUnverifiedAuth ?? false,
+            ...(p.resumeThreadId ? { resumeThreadId: p.resumeThreadId } : {}),
+          });
+        if (!p.worktreeId) return launch();
+        if (p.cwd || p.resumeThreadId || !p.threadId)
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "A worktree requires a thread and controls its own directory and resume identity",
+          );
+        return inWorktree(
+          {
+            project: rt.project,
+            root: rt.root,
+            hostDir: host.hostDir,
+            get trusted() {
+              return rt.trusted;
+            },
+          },
+          p.worktreeId,
+          launch,
+        );
       },
       "harness.session.list": ({ projectId }) => {
         const rt = host.requireProject(projectId);

@@ -277,6 +277,7 @@ export const harnessMethods = {
         text("parentSessionId").min(1, { error: "parentSessionId must not be empty; leave it out for no parent" }),
       ),
       /** Left out: the project folder. */
+      worktreeId: z.uuid().optional(),
       cwd: optional(text("cwd").min(1, { error: "cwd must not be empty" })),
       /** Starts the agent also if it does not look logged in. */
       allowUnverifiedAuth: optional(z.boolean({ error: "allowUnverifiedAuth must be a boolean" })),
@@ -287,6 +288,8 @@ export const harnessMethods = {
     }),
     errors: [
       "PROJECT_NOT_OPEN",
+      "CONFIG_CONFLICT",
+      "UNAUTHORIZED",
       "HARNESS_UNAVAILABLE",
       "SANDBOX_DENIED",
       "APPROVAL_REQUIRED",

@@ -1,3 +1,4 @@
+import { ScopeEditor } from "./ScopeEditor.tsx";
 import { graphRoots, graphScope, withProjectNames, type GraphMode, type GraphView } from "../lib/graphScope.ts";
 import { previewImpact } from "../../../../packages/domain/src/impact.ts";
 import { graphSvg } from "../lib/graphSvg.ts";
@@ -38,6 +39,7 @@ type Props = {
   onChangeFullscreen?: (fs: boolean) => void;
   focusedNodeId?: string | null;
   onChangeFocusedNodeId?: (id: string | null) => void;
+  onScope?: (params: Params<"graph.scope.update">) => Promise<unknown>;
   onBranch?: (
     method: "graph.branch.create" | "graph.deadEnd.record",
     params: Params<"graph.branch.create">,
@@ -393,6 +395,7 @@ export function ProvenanceGraph(props: Props) {
     const rfEdges: Edge[] = graph.edges
       .filter(
         e =>
+          (!e.withdrawnAt || mode === "history") &&
           keptIds.has(e.from) &&
           keptIds.has(e.to) &&
           (!scope || scope.edgeIds.has(e.id)) &&
@@ -400,6 +403,7 @@ export function ProvenanceGraph(props: Props) {
       )
       .map(e => ({
         id: e.id,
+        label: e.scope ? e.scope.parameter + " ∈ [" + e.scope.lower + ", " + e.scope.upper + ")" : undefined,
         source: impactEdges.get(e.id)?.source ?? e.from,
         target: impactEdges.get(e.id)?.target ?? e.to,
         markerEnd:
@@ -635,6 +639,7 @@ export function ProvenanceGraph(props: Props) {
         <button onClick={() => download()}>↓ JSON</button>
         <button onClick={() => download(true)}>↓ SVG</button>
       </div>
+      <ScopeEditor key={graph.projectId} send={props.onScope} locale={locale} graph={graph} focus={setFocusedNodeId} />
       {mode === "impact" && anchor && (
         <details open>
           <summary>

@@ -63,6 +63,8 @@ export type AsyncGitRunner = ((args: string[], opts?: GitRunOptions) => Promise<
   readonly sandboxDriver: GitSandboxDriver;
 };
 export type GitRunnerOptions = {
+  /** Internal scratch index owned by the host. Never used by sandboxed readers. */
+  scratchIndex?: string;
   /** Output of `git --version` to use instead of probing (tests). */
   gitVersion?: string;
   /**
@@ -880,6 +882,7 @@ export async function createAsyncGitRunner(root: string, options: GitRunnerOptio
   }
 
   const env = configEnv(allConfig);
+  if (options.scratchIndex) env.GIT_INDEX_FILE = options.scratchIndex;
   const run = (args: string[], opts: GitRunOptions = {}) =>
     spawnCommandAsync("git", [...BASE_FLAGS, "-C", root, ...hardenArgs(args)], env, opts);
   return Object.assign(run, { unavailable: null, sandboxDriver: "none" as const });

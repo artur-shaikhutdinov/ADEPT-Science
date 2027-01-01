@@ -1,5 +1,6 @@
 import {
   bindingId as defaultBindingId,
+  scopeConflicts,
   isDecided,
   normalizeResultManifest,
   type InboxItem,
@@ -176,6 +177,25 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
         },
       });
     }
+  }
+  for (const { left, right, scope } of scopeConflicts(state.edges.values())) {
+    const a = state.nodes.get(left.from)?.label ?? left.from,
+      b = state.nodes.get(right.from)?.label ?? right.from;
+    const range = scope.parameter + " ∈ [" + scope.lower + ", " + scope.upper + ")";
+    items.push({
+      id: state.projectId + "::" + left.id + "/" + right.id,
+      kind: "scope",
+      projectId: state.projectId,
+      projectRoot,
+      priority: "high",
+      targetTab: "graph",
+      targetObjectId: left.to,
+      sourceEventSeq: Math.max(left.createdSeq, right.createdSeq),
+      summary: a + " ↔ " + b + " · " + range,
+      summaryKey: "graph.scopeConflict",
+      summaryParams: { a, b, range },
+      payload: { left: left.id, right: right.id, grounds: [left.from, right.from], scope },
+    });
   }
   const rank: Record<string, number> = { critical: 0, high: 1, normal: 2 };
   items.sort((a, b) => {

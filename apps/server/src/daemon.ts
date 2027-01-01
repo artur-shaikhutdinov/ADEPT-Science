@@ -100,7 +100,21 @@ try {
   console.error(message);
   process.exitCode = locked ? DAEMON_EXIT.locked : DAEMON_EXIT.failed;
   // Before the host stops, which can take a while. The process must not end while the message is still on its way.
-  if (process.send && !locked) await new Promise(sent => process.send!(message, sent));
+  if (process.send && process.connected && !locked) {
+    await new Promise<void>(resolve => {
+      // Older launchers do not acknowledge startup diagnostics.
+      const timer = setTimeout(done, 1000);
+      function done() {
+        clearTimeout(timer);
+        process.off("disconnect", done);
+        resolve();
+      }
+      process.once("disconnect", done);
+      process.send!(message, (error: Error | null) => {
+        if (error) done();
+      });
+    });
+  }
   markStarted();
   // An open port, or an agent of a restored project, would keep the process alive, and with it the lock of the folder.
   await stopAndExit();

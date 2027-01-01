@@ -1,3 +1,4 @@
+import { latestProof } from "./lean.ts";
 import { currentFragments } from "./manuscript.ts";
 import { verifyPublication } from "./publication.ts";
 import { paperAssets } from "./paperAssets.ts";
@@ -57,7 +58,7 @@ function getBinding(project: Project, input: ReturnType<typeof bindingInput.pars
     const n = (x: number) => (input.digits == null ? String(x) : x.toFixed(input.digits));
     const u = a.uncertaintyGUM ?? a.uncertaintyMC;
     value = n(a.value) + (u == null ? "" : " ± " + n(u)) + " " + a.unit;
-  } else if (a.kind === "proof") value = a.theorem + " [" + a.status + " · " + a.toolchain + "]";
+  } else if (a.kind === "proof") value = a.theorem + " [reported: " + a.status + " · " + a.toolchain + "]";
   else if (a.kind === "metrics")
     value = input.metric
       ? input.metric + " = " + (a.scalars[input.metric] ?? fail("Unknown metric"))
@@ -154,7 +155,14 @@ function status(project: Project, b: Binding, recorded = false) {
     )
   )
     return "failed_checks";
-  if (a.kind === "proof" && (a.status !== "verified" || a.sorryCount || a.unapprovedAxioms.length))
+  if (
+    a.kind === "proof" &&
+    (a.status === "blocked" ||
+      a.sorryCount ||
+      a.unapprovedAxioms.length ||
+      latestProof(project, { attemptId: b.attemptId, artifactId: a.artifactId, sourceDigest: a.sourceDigest })
+        ?.status !== "verified")
+  )
     return "unverified_proof";
   const inForce =
     bind.decisions[b.attemptId] === "Accepted" &&

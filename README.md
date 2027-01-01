@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/096a489d-8bd9-4b72-ba30-d221c48e43ad
 
 ## Milestone Progress (3-OS CI Verified)
 
-Every milestone is verified across **Windows (`windows-latest`), Linux (`ubuntu-latest`), and macOS (`macos-latest`)** in GitHub Actions:
+Completed milestones are verified across **Windows (`windows-latest`), Linux (`ubuntu-latest`), and macOS (`macos-latest`)** in GitHub Actions.
 
 | Milestone | Status | Delivered Scope | CI |
 |---|---|---|---|
@@ -37,7 +37,8 @@ Every milestone is verified across **Windows (`windows-latest`), Linux (`ubuntu-
 | **V-06.2** | Complete (`PR #31`–`#32`) | Host-persisted `HostConfigStore`, native 3-OS Keychain (`adept-win-keychain.exe` / `security` / `secret-tool`), per-harness env isolation, `StreamingSecretScrubber`, full-lifecycle `supervised` ceiling, portable conformance agents & 7-tab `SettingsView` | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
 | **V-06.3** | Complete (`PR #33`–`#45`, `#48`) | Task-scoped `Plan Gate` & revisions (`V-06.3-A`); V2 scientific store & manuscript bindings (`V-06.3-B`); indexed datasets, charts, fits & vector PDF export (`V-06.3-C`); Scientific Workbench & cross-project table comparisons (`V-06.3-D`); linked manuscripts, 8 LaTeX templates, Tectonic PDF, PDF.js reader & Zotero sync (`V-06.3-E`) | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
 | **V-06 Audit & Hardening** | Complete (`PR #47`, `#52`, `#54`, `#67`–`#214`) | Security hardening (`SEC-01`–`SEC-06`: `adept://app` scheme, Origin/Host allow-lists, Linux systemd cgroup v2 caps, sandboxed read-only `git` & `ProjectTrustStore`), `R0`–`R6` refactor (Prettier, `oxlint`, global `strict: true`, 216 typed RPC methods, modular `handlers/`, decomposed `App.tsx`, structured host logging), `v0.0.1` pre-release packaging (`PR #94`), withdrawable review decisions, persistent agent session resume, constant-`y` metrology hardening & fast docs-only CI | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
-| **V-06.4 – V-06.6** | Planned | `SkillRegistry`, Git Worktrees, reproducible environments, streaming `.adept.tar.gz` transfers, 4 reference tasks (incl. Lean 4 & NumPy/PyTorch), and Manuscript Studio v2 | — |
+| **V-06.4** | [PR #216](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/216) after [PR #215](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/215) | Skill pins and distribution policy, managed Git worktrees, reviewed transfers, scoped model relationships, ACP session binding, isolated Lean file checks and versioned notebooks with a shared center/inspector editor and isolated Python and Lean batches. Desktop previews pinned Python and Lean installation plans, shows staging progress and lets researchers reopen previous runs from Notebook Trace. Local IJulia and IRkernel profiles support staged validation, package comparison, activation and rollback. Clean notebook replay reports output and widget differences per cell. Live Python, Julia and R sessions track stale inputs. Named Python parameter copies retain their originating run and profile. Reviewed R profiles support CRAN version pins available through conda-forge. Lean can compile selected Mathlib imports in isolation. The US-086 acceptance scenario passed with all three Jupyter kernels on all three platforms. | [Three-OS CI passed at 712fa4f](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/53151424030) · [Latest checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/216/checks) |
+| **V-06.5 – V-06.6** | Planned | Streaming `.adept.tar.gz` transfers, 4 reference tasks (incl. Lean 4 & NumPy/PyTorch), and Manuscript Studio v2 | — |
 | **V-07** | Planned | `zh-CN` UI localization, honest 10-harness qualification matrix (`conformancePassed` vs `liveVerified`), and audited 3-OS offline TeX distribution | — |
 
 ### Release Roadmap (`v0.0.1` → `v0.1.x`)
@@ -243,6 +244,37 @@ pnpm web                # Launch Host Control Plane + open apps/web in browser
 pnpm desktop            # Launch thin Electron 45 desktop app
 pnpm package            # Build desktop package via electron-builder
 ```
+
+### Isolated project checks in V-06.4
+
+In Desktop, use **Research skills → Git library** in a trusted project. Enter a library ID and a local Git repository path or an HTTPS or SSH URL without credentials. Review the commit, file hashes and permission changes, then activate the version. Activation leaves existing pins unchanged. A directory transfer records archived files, external references and required approvals in `snapshot.json`. Import checks that report against the journal. Execution trust stays local.
+
+
+In Desktop, open a saved notebook in a trusted project, choose R or Julia and expand **Manage environments**. Review the package plan, download and test a separate version, inspect the changes and explicitly switch the host default. Installed versions remain available for rollback. Only local IPC can change the environment.
+
+Review Julia 1.13.3 and the pinned IJulia 1.34.5 dependency trees with `pnpm adept environment plan julia`. Stage the approved distribution with `pnpm adept environment install julia PLAN_SHA256`, inspect `pnpm adept environment diff julia ID` and switch with `pnpm adept environment activate julia ID`. Preparation requires network access. The reference profile uses its own depot and disables package build scripts.
+
+For a new pure R package in a local directory, run `pnpm adept environment source r DIRECTORY`. Review its source inventory, version and active R profile. Repeat the command with the returned plan SHA-256 as the final argument to build without network access. The installer accepts up to 1 MiB of sources, requires dependencies in the base profile and refuses replacements or native compilation. Inspect the new version with `pnpm adept environment diff r ID` before activation.
+
+To prepare a local R kernel, review the conda-forge package list from `pnpm adept environment plan r`. Use its digest with `pnpm adept environment install r PLAN_SHA256`. This stages a new profile without changing the active one. Inspect the returned ID with `pnpm adept environment diff r ID`, then run `pnpm adept environment activate r ID` to switch. An existing prefix can also be registered with `pnpm adept notebook register-r PREFIX`.
+
+For R 4.6.2, `pnpm adept environment plan r PATH_TO_RENV.LOCK` resolves CRAN package versions against conda-forge. Review the lock hash, package list and archive hashes before installing by plan digest. This mode checks installed DESCRIPTION records against the requested names and versions. It does not execute project hooks or fetch custom repositories. It requires matching conda-forge builds and does not reproduce CRAN archive bytes.
+
+Run `pnpm adept lean install` to prepare Lean and Lake. A private elan home verifies both tool paths without changing your default toolchain. If the project contains `lean-toolchain`, its contents must match `leanprover/lean4:v4.37.1`. Existing Lean installations acquire their Lake digest from the checked release archive. For a local project with an entry point and one imported module, run
+
+```sh
+pnpm adept lean lake /path/to/project Check.lean lakefile.toml Model.lean
+```
+
+For Mathlib 4.37.1, review `pnpm adept lean mathlib` and run `pnpm adept lean mathlib PLAN_SHA256` to cache its nine hashed source archives. Desktop exposes this review under Lean → Mathlib sources. Run `pnpm adept lean lake-mathlib /path/to/project Demo.lean lakefile.toml` with a simple default `lean_lib` configuration. The isolated compiler builds the imports from source each time. Start with `import Mathlib.Data.Nat.Init`. Large import trees may exceed the ten-minute compiler budget. Custom package build scripts, precompiled caches and a full `import Mathlib` are outside this tested path. Notebook cells still use the base Lean profile.
+
+List each required module explicitly with a relative path. The command stages the selected sources in a fresh sandbox with no network or existing `.lake` cache. The report includes the tool and source hashes, compiler diagnostics and elapsed time. A successful build alone does not certify a theorem. For simple Windows TOML libraries with default settings, ADEPT runs a driver under `lake env` with piped compiler input. Projects with custom options use the standard Lake build path, which may fail if Windows Server denies the sandbox access to the null device.
+
+For exploratory Python, R and Julia sessions, start a kernel from the current cell. Subsequent cells can use its memory for up to three minutes. Executions record their predecessor and warn about changed input cells. Stop the kernel and run all cells cleanly to capture or propose a scientific result. The CLI equivalent is `adept notebook live PROJECT VERSION ENGINE CELL new`. Replace `new` with the previous run ID to continue. Inspect `adept notebook session PROJECT` and stop with `adept notebook cancel PROJECT LAST_RUN_ID`.
+
+After capturing a notebook run, execute every code cell of the saved copy in a clean kernel. When outputs and widget settings match exactly, submit the replay from the notebook panel or with `pnpm adept notebook propose PROJECT VERSION_ID RUN_ID`. The resulting V2 artifact contains the recorded outputs. A separate author decision is required before using it as an accepted manuscript source.
+
+A new snapshot has its own binding by default. To revise a published notebook result, choose the accepted result in the panel or append `--replaces NB-ATTEMPT_UUID` to the proposal command. Use the same kernel type. Submission marks the previous result and its linked text stale. Review the replacement, then review the manuscript diff and confirm the text update separately.
 
 ### CLI Inspection & Harness Probing
 

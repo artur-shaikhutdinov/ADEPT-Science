@@ -1,3 +1,6 @@
+import { scopeConflicts, scopeRecord } from "../../contracts/src/graph.ts";
+import { gitIntent, worktreeRemovalSchema } from "../../contracts/src/worktrees.ts";
+import { leanCheckSchema } from "../../contracts/src/lean.ts";
 import {
   adversarialReviewSchema,
   bindingId as defaultBindingId,
@@ -13,6 +16,19 @@ import {
   reproducibilityVerificationSchema,
   resultManifestV2Schema,
   ServiceError,
+  canonical,
+  digest,
+  skillCopyEventSchema,
+  skillPolicyChangeSchema,
+  batchSchema,
+  kernelExitSchema,
+  notebookVersionSchema,
+  skillPinChangeSchema,
+  unitSkillRunSchema,
+  worktreeIntentSchema,
+  applyCheckpointSchema,
+  applyDecisionSchema,
+  worktreeCompletionSchema,
   validatePermissionMode,
   verificationCheckSchema,
   type Command,
@@ -22,6 +38,7 @@ import {
   type ResultManifest,
 } from "../../contracts/src/index.ts";
 import { enforcePermissionCeiling } from "./permissions.ts";
+import { recordedSkillPin, sameRevision } from "./skill-selection.ts";
 import { evaluateCandidateEligibility } from "./review.ts";
 import type { ProjectState } from "./state.ts";
 
@@ -46,6 +63,228 @@ export function eventSchemaOf(state: ProjectState, { type, data }: Pick<Command,
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   switch (e.type) {
+    case "WorktreeGitIntent": {
+      const intent = gitIntent.safeParse(d);
+      if (
+        !intent.success ||
+        !state.events.some(
+          e => e.type === "WorktreeSettled" && e.data.worktreeId === d.worktreeId && e.data.status === "created",
+        )
+      )
+        throw new ServiceError("INVALID_REQUEST", "Invalid Git operation");
+      break;
+    }
+    case "WorktreeGitCompleted": {
+      if (
+        !state.events.some(e => e.type === "WorktreeGitIntent" && e.eventId === d.intentId) ||
+        state.events.some(e => e.type === "WorktreeGitCompleted" && e.data.intentId === d.intentId)
+      )
+        throw new ServiceError("INVALID_REQUEST", "Unknown Git operation");
+      break;
+    }
+    case "WorktreeApplyRequested": {
+      const parsed = applyCheckpointSchema.safeParse(d);
+      if (
+        !parsed.success ||
+        !state.events.some(
+          event =>
+            event.type === "WorktreeSettled" &&
+            event.data.worktreeId === d.worktreeId &&
+            event.data.status === "created",
+        )
+      )
+        throw new ServiceError("INVALID_REQUEST", "Invalid worktree checkpoint");
+      break;
+    }
+    case "WorktreeApplyDecided": {
+      const parsed = applyDecisionSchema.safeParse(d);
+      const prior = state.events.findLast(
+        event =>
+          event.eventId === d.checkpointId ||
+          (event.type === "WorktreeApplyDecided" && event.data.checkpointId === d.checkpointId),
+      );
+      if (
+        !parsed.success ||
+        !(
+          prior?.type === "WorktreeApplyRequested" ||
+          (prior?.type === "WorktreeApplyDecided" && prior.data.status === "applied" && d.status === "restored")
+        )
+      )
+        throw new ServiceError("INVALID_REQUEST", "Invalid worktree decision");
+      break;
+    }
+    case "WorktreeRemoved": {
+      const prior = state.events.findLast(
+        event => ["WorktreeSettled", "WorktreeRemoved"].includes(event.type) && event.data.worktreeId === d.worktreeId,
+      );
+      if (
+        !worktreeRemovalSchema.safeParse(d).success ||
+        prior?.type !== "WorktreeSettled" ||
+        prior.data.status !== "created" ||
+        !state.events.some(
+          event =>
+            event.type === "WorktreeRequested" &&
+            event.data.worktreeId === d.worktreeId &&
+            event.data.snapshot === d.snapshot,
+        )
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "No matching managed worktree");
+      break;
+    }
+    case "WorktreeRequested": {
+      const parsed = worktreeIntentSchema.safeParse(d);
+      if (
+        !parsed.success ||
+        state.events.some(event => event.type === "WorktreeRequested" && event.data.worktreeId === d.worktreeId)
+      )
+        throw new ServiceError("INVALID_REQUEST", "Invalid or duplicate worktree intent");
+      break;
+    }
+    case "WorktreeSettled": {
+      const prior = state.events.findLast(
+        event =>
+          ["WorktreeRequested", "WorktreeSettled"].includes(event.type) && event.data.worktreeId === d.worktreeId,
+      );
+      if (!worktreeCompletionSchema.safeParse(d).success || prior?.type !== "WorktreeRequested")
+        throw new ServiceError("INVALID_REQUEST", "No pending worktree creation");
+      break;
+    }
+    case "LeanFileChecked": {
+      const parsed = leanCheckSchema.safeParse(d);
+      if (!parsed.success) throw new ServiceError("INVALID_REQUEST", "Invalid Lean receipt");
+      const receipt = parsed.data;
+      const proof = state.results.get(receipt.attemptId)?.artifacts.find(a => a.artifactId === receipt.artifactId);
+      if (proof?.kind !== "proof" || proof.theorem !== receipt.theorem || proof.sourceDigest !== receipt.sourceDigest)
+        throw new ServiceError("CONFIG_CONFLICT", "Lean proof changed");
+      break;
+    }
+    case "UnitSkillChecked": {
+      const run = unitSkillRunSchema.safeParse(d);
+      if (!run.success) throw new ServiceError("INVALID_REQUEST", "Invalid unit check");
+      const prior = state.events.findLast(
+        event => event.type === "SkillPinned" && recordedSkillPin(event).pin.skillId === "dimensional-analysis",
+      );
+      if (!prior || prior.eventId !== run.data.pinEventId || recordedSkillPin(prior).pin.sourceId !== "builtin")
+        throw new ServiceError("CONFIG_CONFLICT", "The reviewed method has changed.");
+      break;
+    }
+    case "NotebookBatchStarted": {
+      const batch = batchSchema.safeParse(d);
+      const version = state.events.find(e => e.type === "NotebookSaved" && e.eventId === d.versionId);
+      if (!batch.success || !version || batch.data.positions.some(i => i >= Number(version.data.cells)))
+        throw new ServiceError("INVALID_REQUEST", "Invalid notebook selection");
+      break;
+    }
+    case "NotebookBatchEnded": {
+      const prior = state.events.findLast(
+        e =>
+          (e.type === "NotebookBatchStarted" && e.eventId === d.runId) ||
+          (e.type === "NotebookBatchEnded" && e.data.runId === d.runId),
+      );
+      if (!kernelExitSchema.safeParse(d).success || prior?.type !== "NotebookBatchStarted")
+        throw new ServiceError("INVALID_REQUEST", "Unknown or completed notebook run");
+      break;
+    }
+    case "NotebookSaved": {
+      const parsed = notebookVersionSchema.safeParse(d);
+      if (!parsed.success) throw new ServiceError("INVALID_REQUEST", "Invalid notebook revision");
+      const origin = parsed.data.parameterOrigin;
+      if (origin) {
+        const source = state.events.find(e => e.type === "NotebookBatchStarted" && e.eventId === origin.runId);
+        const run = batchSchema.safeParse(source?.data);
+        if (
+          parsed.data.previous ||
+          parsed.data.capturedRunId ||
+          !parsed.data.snapshotName ||
+          !run.success ||
+          run.data.live ||
+          (run.data.engine ?? "python") !== "python" ||
+          run.data.profileDigest !== origin.profileDigest ||
+          !run.data.positions.includes(origin.position) ||
+          !state.events.some(
+            e =>
+              e.type === "NotebookBatchEnded" &&
+              e.data.runId === origin.runId &&
+              e.data.outcome === "completed" &&
+              e.data.reportDigest,
+          )
+        )
+          throw new ServiceError("INVALID_REQUEST", "Invalid parameter snapshot source");
+      }
+      if (
+        parsed.data.capturedRunId &&
+        (parsed.data.previous ||
+          !state.events.some(
+            e =>
+              e.type === "NotebookBatchEnded" &&
+              e.data.runId === parsed.data.capturedRunId &&
+              e.data.reportDigest &&
+              ["completed", "failed"].includes(String(e.data.outcome)),
+          ))
+      )
+        throw new ServiceError("INVALID_REQUEST", "Unknown source report");
+      const last = state.events.findLast(
+        e => e.type === "NotebookSaved" && e.data.notebookId === parsed.data.notebookId,
+      );
+      if (
+        (last?.eventId ?? null) !== parsed.data.previous ||
+        Number(last?.data.revision ?? 0) + 1 !== parsed.data.revision
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "Notebook revision changed");
+      break;
+    }
+    case "SkillPolicyChanged": {
+      const change = skillPolicyChangeSchema.safeParse(d);
+      if (!change.success) throw new ServiceError("INVALID_REQUEST", "Invalid method policy");
+      const { skillId, expectedEventId, mandatoryPinEventId } = change.data;
+      const prior = state.events.findLast(
+        event => event.type === "SkillPolicyChanged" && event.data.skillId === skillId,
+      );
+      const pinned = state.events.findLast(
+        event => event.type === "SkillPinned" && recordedSkillPin(event).pin.skillId === skillId,
+      );
+      if (
+        (prior?.eventId ?? null) !== expectedEventId ||
+        (mandatoryPinEventId && pinned?.eventId !== mandatoryPinEventId)
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "Review the current method policy");
+      break;
+    }
+    case "SkillCopied": {
+      const copy = skillCopyEventSchema.safeParse(d);
+      if (!copy.success) throw new ServiceError("INVALID_REQUEST", "Invalid method copy");
+      const { consent, pinEventId, policyEventId, files } = copy.data;
+      const policy = state.events.findLast(e => e.type === "SkillPolicyChanged" && e.data.skillId === consent.skillId);
+      const pinned = state.events.findLast(
+        e => e.type === "SkillPinned" && recordedSkillPin(e).pin.skillId === consent.skillId,
+      );
+      if (
+        policy?.eventId !== policyEventId ||
+        !policy.data.allowCopy ||
+        pinned?.eventId !== pinEventId ||
+        !sameRevision(recordedSkillPin(pinned).pin, consent) ||
+        digest(canonical(files)) !== consent.digest ||
+        state.events.some(e => e.type === "SkillCopied" && e.data.pinEventId === pinEventId)
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "Copy request no longer matches the selected method");
+      break;
+    }
+    case "SkillPinned": {
+      const change = skillPinChangeSchema.safeParse(d);
+      if (!change.success) throw new ServiceError("INVALID_REQUEST", "Invalid skill pin");
+      const { pin, expectedEventId } = change.data;
+      const policy = state.events.findLast(e => e.type === "SkillPolicyChanged" && e.data.skillId === pin.skillId);
+      if (policy?.data.mandatoryPinEventId)
+        throw new ServiceError("CONFIG_CONFLICT", "The current method is mandatory");
+      const prior = state.events.findLast(
+        event => event.type === "SkillPinned" && recordedSkillPin(event).pin.skillId === pin.skillId,
+      );
+      if ((prior?.eventId ?? null) !== expectedEventId)
+        throw new ServiceError("CONFIG_CONFLICT", "Skill pin changed. Review the current selection.");
+      if (prior && sameRevision(recordedSkillPin(prior).pin, pin))
+        throw new ServiceError("CONFIG_CONFLICT", "This skill revision is already pinned.");
+      break;
+    }
     case "TargetChanged":
       break;
     case "BindingTargetChanged": {
@@ -274,7 +513,36 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       }
       break;
     }
+    case "GraphScopeChanged": {
+      const parsed = scopeRecord.safeParse(d);
+      if (!parsed.success) throw new ServiceError("INVALID_REQUEST", "Invalid scope record");
+      if (parsed.data.expectedSequence !== state.events.length)
+        throw new ServiceError("CONFIG_CONFLICT", "Graph changed");
+      const c = parsed.data.change;
+      if (c.action === "add") {
+        if (c.from === c.to || !state.nodes.has(c.from) || !state.nodes.has(c.to))
+          throw new ServiceError("INVALID_REQUEST", "Invalid scope endpoints");
+        for (const edge of state.edges.values()) {
+          if (
+            !edge.withdrawnAt &&
+            edge.kind === c.kind &&
+            edge.from === c.from &&
+            edge.to === c.to &&
+            edge.scope?.parameter === c.scope.parameter &&
+            edge.scope.lower === c.scope.lower &&
+            edge.scope.upper === c.scope.upper
+          )
+            throw new ServiceError("CONFIG_CONFLICT", "Duplicate scope");
+        }
+      } else if (
+        !scopeConflicts(state.edges.values()).some(pair => pair.left.id === c.left && pair.right.id === c.right)
+      )
+        throw new ServiceError("CONFIG_CONFLICT", "Unknown scope conflict");
+      break;
+    }
     case "GraphEdgeAdded": {
+      if (d.kind === "refines" || d.kind === "exception")
+        throw new ServiceError("INVALID_REQUEST", "Scoped edge requires a range");
       const kind = String(d.kind || "");
       const from = String(d.from || "");
       const to = String(d.to || "");

@@ -65,6 +65,7 @@ export type HarnessProbeResult = {
 
 /** A session in the journal. */
 export type SessionRecord = {
+  worktreeId?: string;
   sessionId: string;
   profileId: string;
   provider: string;
