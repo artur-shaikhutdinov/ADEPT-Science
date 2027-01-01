@@ -82,6 +82,7 @@ type LiveSession = {
   started: StartedSession;
   hadTurn: boolean;
   threadId?: string;
+  readonly boundThreadId?: string;
   parentSessionId: string | null;
   sessionId: string;
   remoteSessionId: string;
@@ -1183,7 +1184,7 @@ export class HarnessManager {
       sessionId,
       started,
       hadTurn: false,
-      ...(threadId ? { threadId } : {}),
+      ...(threadId ? { threadId, boundThreadId: threadId } : {}),
       parentSessionId,
       remoteSessionId,
       profile,
@@ -1299,7 +1300,7 @@ export class HarnessManager {
 
   /** `queued`: the message came by queue or steer, and the host puts it into the chat. */
   private assertSessionThread(live: LiveSession, input: SendTurnInput) {
-    if (input.threadId && live.threadId && input.threadId !== live.threadId) {
+    if (live.boundThreadId && input.threadId && input.threadId !== live.boundThreadId) {
       throw new ServiceError(
         "INVALID_REQUEST",
         live.worktree ? "Thread does not own this worktree session" : "Session belongs to another thread",
