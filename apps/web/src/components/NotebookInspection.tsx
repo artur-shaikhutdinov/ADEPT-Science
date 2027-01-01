@@ -760,7 +760,15 @@ function NotebookBatch({
         <section style={{ overflowWrap: "anywhere" }}>
           {past.live ? (
             <>
-              <p data-testid="notebook-exploratory">{t("notebook.exploratory")}</p>
+              <p data-testid="notebook-exploratory">
+                {session === null && !running ? (
+                  <span role="status" data-testid="notebook-memory-ended">
+                    {t("notebook.memoryEnded")}
+                  </span>
+                ) : (
+                  t("notebook.exploratory")
+                )}
+              </p>
               {past.live.after && (
                 <p>
                   {t("notebook.predecessor")} · {past.live.after}

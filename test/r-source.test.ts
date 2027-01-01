@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { environmentManager } from "../apps/server/src/environment-manager.ts";
 import { test } from "node:test";
 import path from "node:path";
 import os from "node:os";
@@ -38,16 +40,32 @@ License: MIT
     await fs.cp(original.source, path.join(folder, "files"), { recursive: true, verbatimSymlinks: true });
     const base = await nativeProfile(host, "r");
     const plan = await prepareRSource(host!, root);
-    assert.ok("planDigest" in plan);
+    assert.ok("inventory" in plan);
     assert.equal(plan.profileDigest, base.profileDigest);
     await fs.appendFile(code, "# revised\n");
     await assert.rejects(prepareRSource(host!, root, plan.planDigest), /changed/);
     await assert.rejects(prepareRSource(host!, root, plan.planDigest, AbortSignal.abort()), /abort/i);
-    const next = await prepareRSource(host!, root);
-    assert.ok("planDigest" in next);
-    const result = await prepareRSource(host!, root, next.planDigest);
-    assert.ok("id" in result);
-    assert.match(result.receipt.outputDigest, /^[a-f0-9]{64}$/);
+    const manage = environmentManager();
+    const trust = () => {};
+    const next = await manage(
+      host,
+      "a",
+      { operationId: randomUUID(), engine: "r", action: { kind: "source", directory: root } },
+      trust,
+    );
+    assert.ok(next.kind === "source");
+    assert.ok(!JSON.stringify(next).includes(root));
+    const command = {
+      operationId: randomUUID(),
+      engine: "r",
+      action: { kind: "build", planDigest: next.planDigest },
+    } as const;
+    await assert.rejects(manage(host, "b", command, trust), /Review/);
+    const result = await manage(host, "a", command, trust);
+    assert.ok(result.kind === "diff");
+    assert.deepEqual(result.added, ["adeptprobe 0.0.1"]);
+    const receipt = JSON.parse(await fs.readFile(path.join(folder, "versions", result.id, "build.json"), "utf8"));
+    assert.match(receipt.outputDigest, /^[a-f0-9]{64}$/);
     assert.match(JSON.stringify(await nativeDiff(host!, "r", result.id)), /adeptprobe 0.0.1/);
     assert.equal((await nativeProfile(host, "r")).profileDigest, base.profileDigest);
     await restoreNative(host, "r", result.id);

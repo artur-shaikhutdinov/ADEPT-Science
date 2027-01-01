@@ -8,6 +8,8 @@ export const environmentCommand = z.strictObject({
   engine: z.enum(["r", "julia"]),
   operationId: z.uuid(),
   action: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("source"), directory: z.string().min(1).max(8192).optional() }),
+    z.strictObject({ kind: z.literal("build"), planDigest: checksum }),
     z.strictObject({ kind: z.literal("versions") }),
     z.strictObject({ kind: z.literal("plan") }),
     z.strictObject({ kind: z.literal("install"), planDigest: checksum }),
@@ -18,6 +20,15 @@ export const environmentCommand = z.strictObject({
 });
 export type EnvironmentCommand = z.infer<typeof environmentCommand>;
 export type EnvironmentReply =
+  | {
+      kind: "source";
+      planDigest: string;
+      name: string;
+      version: string;
+      runtime: string;
+      profileDigest: string;
+      inventory: { file: string; sha256: string }[];
+    }
   | { kind: "versions"; items: { id: string; active: boolean; version?: string; planDigest?: string }[] }
   | {
       kind: "plan";

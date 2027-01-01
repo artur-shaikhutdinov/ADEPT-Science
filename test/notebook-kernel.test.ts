@@ -1,4 +1,9 @@
 import { moveSnapshot } from "../apps/server/src/data.ts";
+import { randomBytes } from "node:crypto";
+import { ScienceWorkerClient } from "../packages/science/src/index.ts";
+import { gallery } from "../apps/server/src/gallery.ts";
+import { setHostKey } from "../apps/server/src/dataLinks.ts";
+import { checkProof } from "../apps/server/src/lean.ts";
 import { paperRpc } from "../apps/server/src/paper.ts";
 import { proposeNotebook, verifyNotebook } from "../apps/server/src/notebook-result.ts";
 import { checkedRows } from "../packages/execution/src/python-cells.ts";
@@ -58,7 +63,12 @@ test(
   { skip: !process.env.ADEPT_TEST_IPYKERNEL },
   async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT ядро "));
+    const prefix = process.env.ADEPT_TEST_LEAN_PREFIX;
+    const executableSha256 = process.env.ADEPT_TEST_LEAN_DIGEST;
+    const hostKey = randomBytes(32);
+    if (prefix && executableSha256) await gallery(path.join(dir, "project"), new ScienceWorkerClient());
     const project = new Project(path.join(dir, "project"));
+    setHostKey(project, hostKey);
     t.after(() => {
       project.close();
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
@@ -197,7 +207,37 @@ test(
       },
       "bind-replay",
     );
+    if (prefix && executableSha256) {
+      const proof = project.results.get("LEAN1")!.artifacts[0];
+      if (proof.kind !== "proof") assert.fail();
+      const target = { attemptId: "LEAN1", artifactId: proof.artifactId, sourceDigest: proof.sourceDigest };
+      const checked = await checkProof(project, dir, randomUUID(), target, { prefix, executableSha256 });
+      assert.equal(checked.status, "verified");
+      project.commit({
+        type: "Accepted",
+        requestId: randomUUID(),
+        data: {
+          attempt: target.attemptId,
+          bindingId: "gallery.lean1",
+          expectedAccepted: null,
+          expectedTarget: project.bindings.get("gallery.lean1")!.target,
+        },
+      });
+      const current = paperRpc(project, "manuscript.document.get", doc);
+      paperRpc(
+        project,
+        "manuscript.bind",
+        {
+          ...doc,
+          expectedRevision: current.revision,
+          baseDigest: current.baseDigest,
+          binding: { key: "identity", attemptId: target.attemptId, artifactId: target.artifactId },
+        },
+        randomUUID(),
+      );
+    }
     const paper = paperRpc(project, "manuscript.document.get", doc);
+    assert.equal(paper.allowed, true);
     assert.match(JSON.stringify(paper), new RegExp(attemptId));
     const exported = path.join(dir, "exported");
     const restored = path.join(dir, "restored");
@@ -205,6 +245,24 @@ test(
     await moveSnapshot(exported, restored);
     const reopened = new Project(restored);
     try {
+      if (prefix && executableSha256) {
+        setHostKey(reopened, randomBytes(32));
+        const foreign = paperRpc(reopened, "manuscript.document.get", doc);
+        assert.equal(foreign.allowed, false);
+        assert.equal(foreign.bindings[1].status, "unverified_proof");
+      }
+      setHostKey(reopened, hostKey);
+      if (prefix && executableSha256) {
+        // Receipts bind to the original project directory even on the same host.
+        assert.equal(paperRpc(reopened, "manuscript.document.get", doc).allowed, false);
+        const proof = reopened.results.get("LEAN1")!.artifacts[0];
+        if (proof.kind !== "proof") assert.fail();
+        const target = { attemptId: "LEAN1", artifactId: proof.artifactId, sourceDigest: proof.sourceDigest };
+        assert.equal(
+          (await checkProof(reopened, dir, randomUUID(), target, { prefix, executableSha256 })).status,
+          "verified",
+        );
+      }
       assert.ok(reopened.verify().ok);
       assert.equal(reopened.bindings.get(bindingId)?.accepted, attemptId);
       assert.deepEqual(paperRpc(reopened, "manuscript.document.get", doc), paper);
@@ -261,6 +319,7 @@ test(
       assert.equal(readPaper().revision, paper.revision + 2);
       assert.equal(readPaper().bindings[0].attemptId, replacement.attemptId);
       assert.equal(readPaper().allowed, true);
+      if (prefix && executableSha256) assert.deepEqual(readPaper().bindings[1], paper.bindings[1]);
       assert.ok(reopened.verify().ok);
     } finally {
       reopened.close();

@@ -309,7 +309,14 @@ ipcMain.handle(
   "desktop:environment",
   (event, projectId: string, command: RpcParamsOf<"environment.manage">["command"]) => {
     assertTrustedSender(event, "environment");
-    return answerOf(() => withLocalHostIpc(client => client.request("environment.manage", { command }, { projectId })));
+    return answerOf(async () => {
+      if (command.action?.kind === "source") {
+        const pick = await dialog.showOpenDialog(win!, { properties: ["openDirectory"] });
+        if (pick.canceled || !pick.filePaths[0]) return { kind: "cancelled" } as const;
+        command = { ...command, action: { kind: "source", directory: pick.filePaths[0] } };
+      }
+      return withLocalHostIpc(client => client.request("environment.manage", { command }, { projectId }));
+    });
   },
 );
 ipcMain.handle("desktop:library", (event, projectId: string, action: string, params: Record<string, unknown>) => {

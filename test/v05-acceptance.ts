@@ -572,7 +572,10 @@ try {
             { ms: 180000 },
           );
           await win.run("click", "notebook-stop-memory");
-          await win.state(s => !s.notebookMemory && s.notebookRunnable, "Ready after clearing memory");
+          await win.state(
+            s => !s.notebookMemory && s.notebookRunnable && s.notebookMemoryEnded,
+            "Ready after clearing memory",
+          );
         }
         await win.run("click", "notebook-run-all");
         const result = await win.state(

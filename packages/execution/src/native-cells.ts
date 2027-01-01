@@ -191,6 +191,18 @@ export async function runNativeCells(
       });
     else {
       const rHome = path.join(input, "lib/R");
+      if (collectBuild && !windows) {
+        // Lazy loading spawns R.home("bin")/R. Conda bakes the install
+        // prefix into that launcher. Replace only the private build copy.
+        const launcher = path.join(attemptIn, "lib/R/bin/R");
+        if (!(await fs.lstat(launcher)).isFile()) throw Error("Expected R shell launcher");
+        await fs.unlink(launcher);
+        await fs.writeFile(
+          launcher,
+          ["#!/bin/sh", 'export DYLD_LIBRARY_PATH="$LD_LIBRARY_PATH"', 'exec "$R_HOME/bin/exec/R" "$@"', ""].join("\n"),
+          { flag: "wx", mode: 0o755 },
+        );
+      }
       Object.assign(env, {
         R_HOME: rHome,
         LANGUAGE: "en",

@@ -7,10 +7,12 @@ import {
   type EnvironmentReply,
 } from "../../../packages/contracts/src/index.ts";
 import { prepareJulia } from "../../../packages/execution/src/julia-install.ts";
+import { prepareRSource } from "../../../packages/execution/src/r-source.ts";
 import { prepareR } from "../../../packages/execution/src/r-install.ts";
 import { nativeVersions, nativeDiff, restoreNative } from "../../../packages/execution/src/native-cells.ts";
 
 export function environmentManager() {
+  let pending: { projectId: string; directory: string; planDigest: string } | undefined;
   const jobs = new Map<string, { key: string; controller: AbortController }>();
   return async (
     host: string,
@@ -45,6 +47,27 @@ export function environmentManager() {
     try {
       const prepare = engine === "r" ? prepareR : prepareJulia;
       switch (action.kind) {
+        case "source": {
+          pending = undefined;
+          if (engine !== "r" || !action.directory) throw new ServiceError("INVALID_REQUEST", "Choose a pure R package");
+          const plan = await prepareRSource(host, action.directory, undefined, signal);
+          signal.throwIfAborted();
+          if (!("inventory" in plan)) throw Error("Expected source plan");
+          checkTrust();
+          const { name, version, runtime, inventory, profileDigest, planDigest } = plan;
+          pending = { projectId, directory: action.directory, planDigest };
+          return { kind: "source", name, version, runtime, inventory, profileDigest, planDigest };
+        }
+        case "build": {
+          if (engine !== "r" || pending?.projectId !== projectId || pending.planDigest !== action.planDigest)
+            throw new ServiceError("CONFIG_CONFLICT", "Review the source package first");
+          const { directory } = pending;
+          pending = undefined;
+          const staged = await prepareRSource(host, directory, action.planDigest, signal);
+          if (!("id" in staged)) throw Error("Expected staged R package");
+          checkTrust();
+          return await review(staged.id);
+        }
         case "versions":
           return { kind: "versions", items: await nativeVersions(host, engine) };
         case "plan": {

@@ -429,6 +429,7 @@ function controls(action, payload) {
     environmentPackages: byId("environment-packages")?.textContent,
     notebookInteractive: byId("notebook-memory")?.matches(":enabled"),
     notebookMemory: !!byId("notebook-stop-memory"),
+    notebookMemoryEnded: !!byId("notebook-memory-ended"),
     notebookExploratory: !!byId("notebook-exploratory"),
     notebookPrevious: byId("notebook-prev")?.matches(":enabled"),
     notebookEngine: byId("notebook-engine")?.value,

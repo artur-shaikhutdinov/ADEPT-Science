@@ -61,6 +61,33 @@ export function NotebookEnvironmentManager({
       <button data-testid="environment-plan" disabled={!!busy} onClick={() => void send({ kind: "plan" })}>
         {t("notebook.plan")}
       </button>
+      {engine === "r" && (
+        <button data-testid="environment-source" disabled={!!busy} onClick={() => void send({ kind: "source" })}>
+          {t("notebook.rSource")}
+        </button>
+      )}
+      {reply?.kind === "source" && (
+        <>
+          <h4>
+            {reply.name} · {reply.version}
+          </h4>
+          <p>{t("notebook.rSourceInfo")}</p>
+          <p>
+            R {reply.runtime} · SHA-256 {reply.profileDigest}
+          </p>
+          <details>
+            <summary>{reply.inventory.length} · SHA-256</summary>
+            {reply.inventory.map(i => (
+              <p key={i.file}>
+                {i.file} · {i.sha256}
+              </p>
+            ))}
+          </details>
+          <button disabled={!!busy} onClick={() => void send({ kind: "build", planDigest: reply.planDigest })}>
+            {t("notebook.rBuild")}
+          </button>
+        </>
+      )}
       {busy && (
         <div role="status">
           {t("notebook.running")}{" "}
