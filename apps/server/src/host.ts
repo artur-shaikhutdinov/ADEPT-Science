@@ -1,5 +1,9 @@
 import { Zotero } from "./zotero.ts";
 import { kernelBusy, stopKernel } from "./kernel.ts";
+import { leanBusy, stopLean } from "./lean.ts";
+import { worktreeBusy } from "./worktrees.ts";
+import { skillBusy } from "./skills.ts";
+import { environmentManager } from "./environment-manager.ts";
 import { cancelDataForHostStop, recoverDataStaging, hasActiveData } from "./data.ts";
 import { setHostKey } from "./dataLinks.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
@@ -205,11 +209,21 @@ const SAMPLE_DIRS: Record<SampleProjectKind, string> = {
  */
 const WRITES_AFTER_WAIT = new Set([
   "project.rerunVerify",
+  "project.exportDirectory",
   "science.oscillator.run",
+  "science.lean.check",
   "comparison.snapshot.create",
   "library.attachment.import",
   "zotero.pdf.import",
   "zotero.sync.apply",
+  "worktree.create",
+  "worktree.apply",
+  "worktree.restore",
+  "worktree.remove",
+  "worktree.git.confirm",
+  "skill.pin",
+  "skill.copy",
+  "skill.runUnits",
 ]);
 
 /**
@@ -221,6 +235,9 @@ const HOST_STOP_LIMIT_MS = 5000;
 /** Whether the project has work that closing it would break off. The user has to wait for it or cancel it first. */
 const isBusy = (rt: ProjectRuntime) =>
   kernelBusy(rt.project) ||
+  leanBusy(rt.project) ||
+  worktreeBusy(rt.project) ||
+  skillBusy(rt.project) ||
   hasActiveData(rt.project) ||
   rt.demoBusy ||
   rt.lateWrites > 0 ||
@@ -257,6 +274,7 @@ export class HostServer {
   private readonly diagnostics: HarnessDiagnosticsStore;
   private readonly registry: ProjectRegistryStore;
   private readonly trust: ProjectTrustStore;
+  private readonly envManager = environmentManager();
   private restoreReport: HostRestoreReport = { at: null, skipped: [] };
   /** `available` of closed recents, keyed by root key and projectId; filled off the event loop (FUN-03). */
   private readonly recentAvailability = new Map<string, { available: boolean; checkedAt: number }>();
@@ -1051,6 +1069,10 @@ export class HostServer {
     if (isBusy(rt)) {
       throw new ServiceError("ATTEMPT_ACTIVE", "Active runs or harness turns must finish or be cancelled first");
     }
+    // Detach synchronously before awaiting harness.closeAll() so concurrent RPCs
+    // cannot start new work on a project that is being closed.
+    this.projects.delete(rt.projectId);
+    this.rootToId.delete(this.normalizeRootKey(rt.root));
     rt.unsubCommit();
     rt.unsubHarnessEvent();
     rt.unsubHarnessWire();
@@ -1060,13 +1082,14 @@ export class HostServer {
     rt.harnessWireSubs.clear();
     rt.terminalSubs.clear();
     rt.terminals.closeAll();
-    await rt.harness.closeAll();
-    rt.project.close();
-    this.projects.delete(rt.projectId);
-    this.rootToId.delete(this.normalizeRootKey(rt.root));
-    this.registry.recordClose(rt.root, rt.projectId);
-    this.recentAvailability.delete(this.recentKey(rt.root, rt.projectId));
-    this.broadcastInbox();
+    try {
+      await rt.harness.closeAll();
+    } finally {
+      rt.project.close();
+      this.registry.recordClose(rt.root, rt.projectId);
+      this.recentAvailability.delete(this.recentKey(rt.root, rt.projectId));
+      this.broadcastInbox();
+    }
     return { closed: rt.projectId };
   }
 
@@ -1089,6 +1112,7 @@ export class HostServer {
     readInbox: () => this.readInbox(),
     inboxSubs: this.inboxSubs,
     resolveAppAsset: appFile,
+    manageEnvironment: this.envManager,
   });
   private readonly exec = execHandlers(this.handlerHost);
 
@@ -1107,7 +1131,7 @@ export class HostServer {
       inboxCount: this.listInbox().length,
     }),
     "host.shutdown": () => {
-      if ([...this.projects.values()].some(isBusy))
+      if (this.envManager.busy() || [...this.projects.values()].some(isBusy))
         throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
       setImmediate(() => void this.close());
       return { stopping: true };
@@ -1179,15 +1203,17 @@ export class HostServer {
     this.clients.clear();
     // The last output and the outcome of a run go into the journal, so the runs end while the projects are open.
     const deadline = performance.now() + HOST_STOP_LIMIT_MS;
-    await Promise.all(
-      [...this.projects.values()].flatMap(rt => [
+    await Promise.all([
+      this.envManager.stop(deadline),
+      ...[...this.projects.values()].flatMap(rt => [
         rt.supervisor.cancelAllForHostStop(deadline),
         rt.jobs.cancelForHostStop(deadline),
         cancelTexForHostStop(rt, deadline),
         cancelDataForHostStop(rt.project, deadline),
         stopKernel(rt.project, deadline),
+        stopLean(rt.project, deadline),
       ]),
-    );
+    ]);
     for (const rt of [...this.projects.values()]) {
       rt.unsubCommit();
       rt.unsubHarnessEvent();

@@ -131,6 +131,9 @@ export async function skillCatalog(root: string, local?: { hostDir: string; proj
 }
 
 const pending = new WeakMap<Project, Map<string, { identity: string; work: Promise<UnitSkillReceipt> }>>();
+export function skillBusy(project: Project): boolean {
+  return (pending.get(project)?.size ?? 0) > 0;
+}
 export async function runUnitSkill(
   project: Project,
   requestId: string,

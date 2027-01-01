@@ -358,8 +358,11 @@ export function scienceHandlers(host: ScienceHost) {
               ...(p.assumptions ? { assumptions: p.assumptions } : {}),
             }),
       "science.units.check": p => host.science.checkUnits(p),
-      "science.lean.check": ({ projectId, requestId, ...target }) =>
-        checkProof(host.requireProject(projectId).project, host.hostDir, requestId, target),
+      "science.lean.check": ({ projectId, requestId, ...target }) => {
+        const rt = host.requireProject(projectId);
+        if (!rt.trusted) throw new ServiceError("UNAUTHORIZED", "Trusted project required");
+        return checkProof(rt.project, host.hostDir, requestId, target);
+      },
       "science.lean.latest": ({ projectId, ...target }) => latestProof(host.requireProject(projectId).project, target),
       "skill.runUnits": ({ projectId, requestId, ...params }) =>
         runUnitSkill(host.requireProject(projectId).project, requestId, params, p => host.science.checkUnits(p)),

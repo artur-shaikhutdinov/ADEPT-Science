@@ -67,7 +67,11 @@ export function impactTree(
   const byId = new Map<string, ImpactStep>();
   // A node can be reached through several disjoint intervals. Revisit only
   // where an earlier traversal did not already cover the entire new domain.
+  // Bound per-node domains and total queue visits by widening conservatively to
+  // the universal domain so multi-parameter chains cannot trigger O(2^k) blowup.
   type Domain = Map<string, ParameterRange>;
+  const MAX_DOMAINS_PER_NODE = 16;
+  const MAX_QUEUE_VISITS = 4096;
   const initial: Domain = changed ? new Map([[changed.parameter, changed]]) : new Map();
   const covered = new Map<string, Domain[]>([[root, [initial]]]);
   const queue = [{ id: root, depth: 0, domain: initial }];
@@ -82,6 +86,12 @@ export function impactTree(
       )
     )
       return;
+    if (prior.length >= MAX_DOMAINS_PER_NODE || queue.length >= MAX_QUEUE_VISITS) {
+      const wide: Domain = new Map();
+      covered.set(id, [wide]);
+      queue.push({ id, depth, domain: wide });
+      return;
+    }
     prior.push(domain);
     covered.set(id, prior);
     queue.push({ id, depth, domain });

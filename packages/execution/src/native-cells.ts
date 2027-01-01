@@ -29,9 +29,12 @@ const executable = (engine: Engine) =>
       ? "lib/R/bin/x64/Rterm.exe"
       : "lib/R/bin/exec/R";
 const home = (host: string, engine: Engine) => path.join(host, "toolchains", engine + "-kernel");
+async function readNormalizedLf(filePath: string) {
+  return Buffer.from((await fs.readFile(filePath, "utf8")).replaceAll("\r\n", "\n"), "utf8");
+}
 async function bridge(engine: Engine) {
-  const entry = await fs.readFile(appFile(engine === "julia" ? "science/ijulia.jl" : "science/irkernel.R"));
-  const site = windows && engine === "r" ? await fs.readFile(appFile("science/r-appcontainer.R")) : undefined;
+  const entry = await readNormalizedLf(appFile(engine === "julia" ? "science/ijulia.jl" : "science/irkernel.R"));
+  const site = windows && engine === "r" ? await readNormalizedLf(appFile("science/r-appcontainer.R")) : undefined;
   return { entry, site };
 }
 type NativeBridge = Awaited<ReturnType<typeof bridge>>;

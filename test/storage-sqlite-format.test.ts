@@ -224,7 +224,7 @@ test("on-disk .adept layout, 16-byte SQLite magic headers, writer lock, WAL file
     "reproducibilityVerifications",
     "plans",
   ]);
-  assert.equal(snapshotHead.schema, "v063b-chat-sessions");
+  assert.equal(snapshotHead.schema, "v064-skills-worktrees-notebooks-scope");
   assert.equal(snapshotHead.projectId, p.projectId);
   assert.equal(snapshotHead.headSeq, 1);
 

@@ -3,6 +3,7 @@
 // `harness.wire.*`. The harness manager checks the permission mode; a handler only names the client that asks. Not here: the
 // agents themselves and their models (profiles.ts), and the end of the two subscriptions (projects.ts).
 import { inWorktree } from "../worktrees.ts";
+import { resolveWorkspaceFolder } from "../workspace.ts";
 import { ServiceError } from "../../../../packages/contracts/src/index.ts";
 import type { StartSessionInput } from "../../../../packages/harness/src/manager.ts";
 import type {
@@ -84,6 +85,7 @@ export function harnessHandlers(host: HarnessHost) {
       },
       "harness.session.start": async (p, { conn }) => {
         const rt = host.requireProject(p.projectId);
+        const confinedCwd = !p.worktreeId && p.cwd ? resolveWorkspaceFolder(rt.root, p.cwd) : undefined;
         const launch = (worktree?: StartSessionInput["worktree"]) =>
           rt.harness.startSession({
             ...(worktree ? { worktree } : {}),
@@ -94,7 +96,7 @@ export function harnessHandlers(host: HarnessHost) {
             model: p.model ?? null,
             permissionMode: p.permissionMode ?? undefined,
             parentSessionId: p.parentSessionId ?? null,
-            cwd: p.cwd ?? undefined,
+            cwd: confinedCwd,
             ownerClientId: conn.clientId,
             allowUnverifiedAuth: p.allowUnverifiedAuth ?? false,
             ...(p.resumeThreadId ? { resumeThreadId: p.resumeThreadId } : {}),

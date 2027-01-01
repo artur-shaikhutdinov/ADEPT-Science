@@ -82,6 +82,7 @@ type LiveSession = {
   started: StartedSession;
   hadTurn: boolean;
   threadId?: string;
+  parentSessionId: string | null;
   sessionId: string;
   remoteSessionId: string;
   profile: HarnessProfile;
@@ -1071,21 +1072,30 @@ export class HarnessManager {
             },
             () => {
               const current = this.sessions.get(sessionId);
-              return (
-                !!current &&
-                !current.closing &&
-                !current.reviewFolder &&
-                current.transport === tr &&
-                current.threadId === threadId &&
-                current.cwd === cwd &&
-                current.worktree?.id === input.worktree?.id &&
-                !current.transport.gone &&
-                (!parentSessionId ||
-                  (!!parent &&
-                    this.sessions.get(parentSessionId) === parent &&
-                    !parent.closing &&
-                    !parent.reviewFolder))
-              );
+              if (
+                !current ||
+                current.closing ||
+                current.reviewFolder ||
+                current.transport !== tr ||
+                (threadId && current.threadId !== threadId) ||
+                current.cwd !== cwd ||
+                current.worktree?.id !== input.worktree?.id ||
+                current.transport.gone
+              )
+                return false;
+              if (parentSessionId) {
+                if (!parent || this.sessions.get(parentSessionId) !== parent) return false;
+                let pid: string | null = parentSessionId;
+                const visited = new Set<string>([sessionId]);
+                while (pid) {
+                  if (visited.has(pid)) return false;
+                  visited.add(pid);
+                  const anc = this.sessions.get(pid);
+                  if (!anc || anc.closing || anc.reviewFolder || anc.transport.gone) return false;
+                  pid = anc.parentSessionId;
+                }
+              }
+              return true;
             },
           );
           secretValues.push(grant.ADEPT_MCP_TOKEN);
@@ -1174,6 +1184,7 @@ export class HarnessManager {
       started,
       hadTurn: false,
       ...(threadId ? { threadId } : {}),
+      parentSessionId,
       remoteSessionId,
       profile,
       model,
@@ -1287,12 +1298,20 @@ export class HarnessManager {
   }
 
   /** `queued`: the message came by queue or steer, and the host puts it into the chat. */
+  private assertSessionThread(live: LiveSession, input: SendTurnInput) {
+    if (input.threadId && live.threadId && input.threadId !== live.threadId) {
+      throw new ServiceError(
+        "INVALID_REQUEST",
+        live.worktree ? "Thread does not own this worktree session" : "Session belongs to another thread",
+      );
+    }
+  }
+
   async sendTurn(input: SendTurnInput, { queued = false } = {}) {
     this.project.assertHealthy();
     const live = this.openSession(input.sessionId);
+    this.assertSessionThread(live, input);
     if (live.worktree) {
-      if (input.threadId && input.threadId !== live.threadId)
-        throw new ServiceError("INVALID_REQUEST", "Thread does not own this worktree session");
       await live.worktree.validate();
       if (this.openSession(input.sessionId) !== live)
         throw new ServiceError("HARNESS_UNAVAILABLE", "Worktree session changed");
@@ -2003,6 +2022,7 @@ export class HarnessManager {
 
   async queueTurn(input: SendTurnInput) {
     const live = this.openSession(input.sessionId);
+    this.assertSessionThread(live, input);
     this.assertNewTurn(input);
     this.assertPrompt(input.prompt);
     this.assertPinnedModel(live, input.pinnedModel);
@@ -2014,6 +2034,7 @@ export class HarnessManager {
 
   async steerTurn(input: SendTurnInput) {
     const live = this.openSession(input.sessionId);
+    this.assertSessionThread(live, input);
     this.assertNewTurn(input);
     // Before the running turn is stopped for it.
     this.assertPrompt(input.prompt);

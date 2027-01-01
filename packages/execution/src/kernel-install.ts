@@ -24,11 +24,14 @@ function interpreter(dir: string) {
   if (!exe.startsWith(fs.realpathSync(dir) + path.sep)) throw Error("Invalid kernel location");
   return exe;
 }
-export function kernelFolder(hostDir: string, lockHash = digest(fs.readFileSync(appFile("science/ipykernel.lock")))) {
+export function lockFileDigest(filePath = appFile("science/ipykernel.lock")): string {
+  return digest(Buffer.from(fs.readFileSync(filePath, "utf8").replaceAll("\r\n", "\n"), "utf8"));
+}
+export function kernelFolder(hostDir: string, lockHash = lockFileDigest()) {
   return path.join(hostDir, "toolchains", "ipykernel-" + python + "-" + lockHash.slice(0, 12));
 }
 export function kernelProfile(hostDir: string) {
-  const lockDigest = digest(fs.readFileSync(appFile("science/ipykernel.lock")));
+  const lockDigest = lockFileDigest();
   const dir = kernelFolder(hostDir, lockDigest);
   const pin = pinSchema.parse(JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8")));
   if (pin.lockDigest !== lockDigest) throw Error("Kernel lock changed");
@@ -42,7 +45,7 @@ export async function installKernel(hostDir: string, signal?: AbortSignal) {
   const archive = await prepareManager(packaged ? bundled : path.join(root, "managers"), uv, packaged, signal);
   fs.mkdirSync(root, { recursive: true });
   const lock = appFile("science/ipykernel.lock");
-  const lockDigest = await fileDigest(lock, signal);
+  const lockDigest = lockFileDigest(lock);
   const dest = kernelFolder(hostDir, lockDigest);
   async function check(dir: string, expected?: z.infer<typeof pinSchema>) {
     const exe = interpreter(dir);
