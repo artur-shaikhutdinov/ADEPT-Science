@@ -542,20 +542,31 @@ for (const [how, work] of Object.entries(ends)) {
 test("a TeX run that starts while its project closes leaves no folder, also if the project is open again", async t => {
   t.after(() => ((engine.work = () => {}), (compiled.length = 0)));
   for (const reopen of [false, true]) {
+    compiled.length = 0;
     const host = await dataHost(t);
     const { ipc, server, project, root } = host;
+    const { doc } = await cited(host);
+    const dest = path.join(host.base, "paper");
     // Closing the agents can take seconds.
     const agents = Promise.withResolvers<void>();
     const { harness } = server.openProject(root);
     const closeAll = harness.closeAll.bind(harness);
     harness.closeAll = () => agents.promise.then(closeAll);
     const closing = server.closeProject(project.projectId);
-    const { run, dest, finish } = await heldRun(host, "manuscript.export", (_, finished) => finished);
-    agents.resolve();
+    try {
+      const refused = await ipc.refused(
+        "manuscript.export",
+        { ...doc, dest, mode: "draft", includePdf: true },
+        { requestId: `close-${String(reopen)}` },
+      );
+      assert.equal(refused[0], "PROJECT_NOT_OPEN");
+      assert.equal(compiled.length, 0);
+      assert.equal(fs.existsSync(dest), false);
+    } finally {
+      agents.resolve();
+    }
     await closing;
     if (reopen) await ipc.call("host.projects.open", { root });
-    finish();
-    await assert.rejects(run, (err: { failure: { code: string } }) => err.failure.code === "PROJECT_NOT_OPEN");
     assert.equal(fs.existsSync(dest), false);
   }
 });
