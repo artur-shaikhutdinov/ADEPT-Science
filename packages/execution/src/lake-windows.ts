@@ -42,5 +42,7 @@ partial def buildSelected (root : FilePath) (sources : List String) (stack done 
 def main (files : List String) : IO Unit := do
   let some file := files.head? | throw <| IO.userError "Missing entry"
   let some dir ← IO.getEnv "ADEPT_INPUT_DIR" | throw <| IO.userError "Missing input"
-  discard <| buildSelected (FilePath.mk dir) files [] [] file
+  let index := FilePath.mk dir / "_adept-modules.txt"
+  let deps ← if ← index.pathExists then do pure ((← IO.FS.readFile index).splitOn "\n") else pure []
+  discard <| buildSelected (FilePath.mk dir) (files ++ deps) [] [] file
 `;

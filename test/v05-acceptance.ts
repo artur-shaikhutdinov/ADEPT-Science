@@ -566,6 +566,13 @@ try {
           s => s.environmentPackages?.includes(engine === "python" ? "ipykernel==" : "Lake "),
           "Review pinned " + engine,
         );
+        if (engine === "lean4") {
+          await win.run("click", "environment-mathlib");
+          await win.state(
+            s => s.environmentPackages?.includes("leanprover-community/mathlib4"),
+            "Review Mathlib source pins without downloading",
+          );
+        }
         await win.run("click", "environment-manager");
       }
       for (const engine of ["r", "julia"]) {

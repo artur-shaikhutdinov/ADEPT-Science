@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { appFile } from "../../../packages/contracts/src/index.ts";
+import { mathlibPlan, installMathlib } from "../../../packages/execution/src/mathlib.ts";
 import { managerArtifacts } from "../../../packages/execution/src/managers.ts";
 import { installLean, leanDistribution, version as leanVersion } from "../../../packages/execution/src/lean-install.ts";
 import { installKernel, python } from "../../../packages/execution/src/kernel-install.ts";
@@ -72,6 +73,26 @@ export function environmentManager() {
     jobs.set(engine, { key, controller });
     const { signal } = controller;
     try {
+      if (action.kind === "mathlib") {
+        if (engine !== "lean4") throw new ServiceError("INVALID_REQUEST", "Select Lean for Mathlib");
+        const plan = mathlibPlan();
+        if (action.planDigest === undefined) {
+          const { bavail, bsize } = await statfs(host);
+          return {
+            kind: "plan",
+            mathlib: true,
+            planDigest: plan.planDigest,
+            bytes: plan.bytes,
+            availableBytes: bavail * bsize,
+            estimatedBytes: plan.bytes * 2,
+            platform: "Lean " + plan.version,
+            sources: ["Mathlib " + plan.version],
+            packages: plan.packages.map(p => p.name + " · " + p.url + " · " + p.sha256),
+          };
+        }
+        await installMathlib(host, action.planDigest, signal);
+        return { kind: "cached" };
+      }
       if (engine === "python" || engine === "lean4") {
         const spec = await fixedPlan(engine);
         signal.throwIfAborted();

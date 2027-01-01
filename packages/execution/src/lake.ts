@@ -1,3 +1,4 @@
+import { stageMathlib, mathlibPlan } from "./mathlib.ts";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { digest, normalizeSandboxGrant } from "../../contracts/src/index.ts";
@@ -16,6 +17,7 @@ export async function checkLakeProject(
   entry: string,
   files: string[],
   signal?: AbortSignal,
+  mathlib = false,
 ) {
   signal?.throwIfAborted();
   const toolchain = await fs.realpath(prefix);
@@ -55,7 +57,7 @@ export async function checkLakeProject(
     requireOsSandbox: true,
     network: "deny",
     requiredControls: ["fs-ro-inputs", "fs-staging-only", "net-deny", "proc-tree-kill"],
-    timeoutMs: 90000,
+    timeoutMs: mathlib ? 600000 : 90000,
     maxProcesses: 32,
     maxMemoryMiB: 3072,
     maxOutputBytes: 1048576,
@@ -86,7 +88,7 @@ export async function checkLakeProject(
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       if (n === "lean-toolchain" && text.trim() !== "leanprover/lean4:v" + version)
         throw Error("Unsupported lean-toolchain. Expected leanprover/lean4:v" + version);
-      if (process.platform === "win32" && n === "lakefile.toml")
+      if ((mathlib || process.platform === "win32") && n === "lakefile.toml")
         piped = simpleLakeLibraries(
           text,
           files.filter(f => f.endsWith(".lean")),
@@ -100,6 +102,10 @@ export async function checkLakeProject(
         await fs.mkdir(path.dirname(staged), { recursive: true });
         await fs.writeFile(staged, bytes, { flag: "wx" });
       }
+    }
+    if (mathlib) {
+      if (!piped) throw Error("Mathlib requires a simple lakefile.toml with default lean_lib entries");
+      await stageMathlib(stagingRoot, attemptIn, inputs, signal);
     }
     const driver = "_adept-lake-driver.lean";
     if (piped) await fs.writeFile(path.join(attemptIn, driver), windowsLakeDriver, { flag: "wx" });
@@ -131,6 +137,7 @@ export async function checkLakeProject(
       elapsedMs: Math.round(performance.now() - start),
       sandbox: result.sandbox.driver,
       version,
+      ...(mathlib ? { mathlibPlanDigest: mathlibPlan().planDigest } : {}),
       leanDigest: lean.sha,
       lakeDigest: lake.sha,
       ...(piped ? { driverDigest: digest(windowsLakeDriver) } : {}),

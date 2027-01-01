@@ -65,6 +65,12 @@ export function NotebookEnvironmentManager({
       <button data-testid="environment-plan" disabled={!!busy} onClick={() => void send({ kind: "plan" })}>
         {t("notebook.plan")}
       </button>
+      {engine === "lean4" && (
+        <button disabled={!!busy} data-testid="environment-mathlib" onClick={() => void send({ kind: "mathlib" })}>
+          {t("notebook.mathlib")}
+        </button>
+      )}
+      {reply?.kind === "cached" && <p role="status">{t("notebook.mathlibReady")}</p>}
       {engine === "r" && (
         <>
           <button data-testid="environment-renv" disabled={!!busy} onClick={() => void send({ kind: "renv" })}>
@@ -147,8 +153,16 @@ export function NotebookEnvironmentManager({
               <li key={item}>{item}</li>
             ))}
           </ol>
-          <button onClick={() => void send({ kind: "install", planDigest: reply.planDigest })}>
-            {t(fixed ? "notebook.installFixed" : "notebook.stage")}
+          <button
+            onClick={() =>
+              void send(
+                reply.mathlib
+                  ? { kind: "mathlib", planDigest: reply.planDigest }
+                  : { kind: "install", planDigest: reply.planDigest },
+              )
+            }
+          >
+            {t(reply.mathlib ? "notebook.cacheMathlib" : fixed ? "notebook.installFixed" : "notebook.stage")}
           </button>
         </>
       )}

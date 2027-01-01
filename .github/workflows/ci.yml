@@ -28,7 +28,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 25 || 40 }}
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 32 || 48 }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       # Chromium's own log (IndexedDB, GPU, sandbox) in the Electron suites' output, for failures like FUN-01 (#57).
@@ -194,7 +194,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/lean-host/toolchains/archives
-          key: lean-4.37.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/execution/src/lean-install.ts') }}
+          key: lean-4.37.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/execution/src/lean-install.ts', 'packages/execution/src/mathlib-pins.ts') }}
 
       - name: Verify and unpack Lean for isolated compiler tests
         if: steps.changes.outputs.docs_only != 'true'

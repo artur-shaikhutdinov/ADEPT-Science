@@ -35,13 +35,25 @@ export async function download(url: string, destination: string, sha256: string,
   }
 }
 
-export async function extract(archive: string, stage: string, signal?: AbortSignal) {
+export async function extract(
+  archive: string,
+  stage: string,
+  signal?: AbortSignal,
+  library?: { prefix: string; root: string },
+) {
   const tar =
     process.platform === "win32"
       ? path.join(process.env.SystemRoot ?? "C:/Windows", "System32", "tar.exe")
       : "/usr/bin/tar";
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(tar, ["-xf", archive, "-C", stage], {
+    const args = ["-xf", archive, "-C", stage];
+    if (library) {
+      if (!/^[a-zA-Z0-9_-]+-[a-f0-9]{40}$/.test(library.prefix) || !/^[a-zA-Z]+$/.test(library.root))
+        throw Error("Invalid archive selection");
+      const dir = library.prefix + "/" + library.root;
+      args.push("--strip-components", "1", dir, dir + ".lean");
+    }
+    const child = spawn(tar, args, {
       windowsHide: true,
       stdio: "ignore",
       signal,

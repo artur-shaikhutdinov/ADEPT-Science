@@ -8,6 +8,7 @@ export const environmentCommand = z.strictObject({
   engine: z.enum(["r", "julia", "python", "lean4"]),
   operationId: z.uuid(),
   action: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("mathlib"), planDigest: checksum.optional() }),
     z.strictObject({ kind: z.literal("renv"), file: z.string().min(1).max(8192).optional() }),
     z.strictObject({ kind: z.literal("source"), directory: z.string().min(1).max(8192).optional() }),
     z.strictObject({ kind: z.literal("build"), planDigest: checksum }),
@@ -33,6 +34,7 @@ export type EnvironmentReply =
   | { kind: "versions"; items: { id: string; active: boolean; version?: string; planDigest?: string }[] }
   | {
       kind: "plan";
+      mathlib?: true;
       planDigest: string;
       platform: string;
       packages: string[];
@@ -43,7 +45,7 @@ export type EnvironmentReply =
       availableBytes: number;
     }
   | { kind: "diff"; id: string; reviewDigest: string; added: string[]; removed: string[]; version: string }
-  | { kind: "activated" | "cancelled" };
+  | { kind: "activated" | "cancelled" | "cached" };
 const multiline = z.union([z.string(), z.array(z.string())]);
 const metadata = z.record(z.string(), z.unknown());
 const cell = z.object({

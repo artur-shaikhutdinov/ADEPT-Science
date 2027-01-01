@@ -5,6 +5,7 @@ import { prepareRSource } from "../packages/execution/src/r-source.ts";
 import { installKernel } from "../packages/execution/src/kernel-install.ts";
 import { skillPortability } from "../packages/domain/src/skill-selection.ts";
 import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
+import { mathlibPlan, installMathlib } from "../packages/execution/src/mathlib.ts";
 import { checkLakeProject } from "../packages/execution/src/lake.ts";
 import { installLean, version as leanVersion } from "../packages/execution/src/lean-install.ts";
 import { resolveHostDir } from "../packages/contracts/src/host-dir.ts";
@@ -254,7 +255,9 @@ async function runCommand(cmd: string, args: string[]) {
   if (cmd === "notebook" && args[0] === "register-julia" && args.length === 4)
     return registerNative(resolveHostDir(), "julia", args[1], args[2], args[3]);
   if (cmd === "notebook" && args.length === 1 && args[0] === "install-python") return installKernel(resolveHostDir());
-  if (cmd === "lean" && args[0] === "lake" && args.length >= 4) {
+  if (cmd === "lean" && args[0] === "mathlib" && args.length === 1) return mathlibPlan();
+  if (cmd === "lean" && args[0] === "mathlib" && args.length === 2) return installMathlib(resolveHostDir(), args[1]);
+  if (cmd === "lean" && (args[0] === "lake" || args[0] === "lake-mathlib") && args.length >= 4) {
     const host = resolveHostDir();
     return checkLakeProject(
       path.join(host, "toolchains", "lean-" + leanVersion),
@@ -262,6 +265,8 @@ async function runCommand(cmd: string, args: string[]) {
       args[1],
       args[2],
       args.slice(3),
+      undefined,
+      args[0] === "lake-mathlib",
     );
   }
   if (cmd === "lean" && args.length === 1 && args[0] === "install") return installLean(resolveHostDir());
