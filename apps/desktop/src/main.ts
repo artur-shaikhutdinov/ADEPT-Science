@@ -310,6 +310,14 @@ ipcMain.handle(
   (event, projectId: string, command: RpcParamsOf<"environment.manage">["command"]) => {
     assertTrustedSender(event, "environment");
     return answerOf(async () => {
+      if (command.action?.kind === "renv") {
+        const pick = await dialog.showOpenDialog(win!, {
+          properties: ["openFile"],
+          filters: [{ name: "renv.lock", extensions: ["lock"] }],
+        });
+        if (pick.canceled || !pick.filePaths[0]) return { kind: "cancelled" } as const;
+        command = { ...command, action: { kind: "renv", file: pick.filePaths[0] } };
+      }
       if (command.action?.kind === "source") {
         const pick = await dialog.showOpenDialog(win!, { properties: ["openDirectory"] });
         if (pick.canceled || !pick.filePaths[0]) return { kind: "cancelled" } as const;

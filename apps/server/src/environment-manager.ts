@@ -13,7 +13,7 @@ import {
 } from "../../../packages/contracts/src/index.ts";
 import { prepareJulia } from "../../../packages/execution/src/julia-install.ts";
 import { prepareRSource } from "../../../packages/execution/src/r-source.ts";
-import { prepareR } from "../../../packages/execution/src/r-install.ts";
+import { prepareR, readRLock } from "../../../packages/execution/src/r-install.ts";
 import { nativeVersions, nativeDiff, restoreNative } from "../../../packages/execution/src/native-cells.ts";
 
 async function fixedPlan(engine: "python" | "lean4") {
@@ -122,8 +122,14 @@ export function environmentManager() {
         }
         case "versions":
           return { kind: "versions", items: await nativeVersions(host, engine) };
+        case "renv":
         case "plan": {
-          const plan = await prepare(host, undefined, signal);
+          if (action.kind === "renv" && (engine !== "r" || !action.file))
+            throw new ServiceError("INVALID_REQUEST", "Select renv.lock for R");
+          const plan =
+            action.kind === "renv"
+              ? await prepareR(host, undefined, signal, await readRLock(action.file!))
+              : await prepare(host, undefined, signal);
           signal.throwIfAborted();
           if (!("platform" in plan)) throw Error("Expected plan");
           const { bavail, bsize } = await statfs(host);
@@ -136,7 +142,13 @@ export function environmentManager() {
             estimatedBytes,
             sources:
               "bytes" in plan
-                ? ["micromamba " + plan.release + " · " + plan.managerDigest, "https://conda.anaconda.org/conda-forge"]
+                ? [
+                    "micromamba " + plan.release + " · " + plan.managerDigest,
+                    "https://conda.anaconda.org/conda-forge",
+                    ...(plan.lock
+                      ? ["renv.lock · " + plan.lock.sha256, ...plan.lock.pins.map(p => p.name + " = " + p.version)]
+                      : []),
+                  ]
                 : [plan.url + " · " + plan.sha256, "https://pkg.julialang.org"],
             planDigest: plan.planDigest,
             platform: plan.platform,

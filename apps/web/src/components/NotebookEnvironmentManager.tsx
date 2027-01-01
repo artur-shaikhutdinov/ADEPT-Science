@@ -66,9 +66,14 @@ export function NotebookEnvironmentManager({
         {t("notebook.plan")}
       </button>
       {engine === "r" && (
-        <button data-testid="environment-source" disabled={!!busy} onClick={() => void send({ kind: "source" })}>
-          {t("notebook.rSource")}
-        </button>
+        <>
+          <button data-testid="environment-renv" disabled={!!busy} onClick={() => void send({ kind: "renv" })}>
+            {t("notebook.renv")}
+          </button>
+          <button data-testid="environment-source" disabled={!!busy} onClick={() => void send({ kind: "source" })}>
+            {t("notebook.rSource")}
+          </button>
+        </>
       )}
       {reply?.kind === "source" && (
         <>

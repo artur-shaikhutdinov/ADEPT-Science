@@ -73,3 +73,22 @@ for (const engine of ["python", "lean4"] as const) {
     assert.equal(existsSync(join(host, "toolchains")), false);
   });
 }
+
+test("Desktop lock selection is local to R and cannot be submitted over WebSocket", async t => {
+  const { server, ws } = await dataHost(t);
+  const manage = environmentManager();
+  const action = { kind: "renv" as const };
+  const command = { engine: "r" as const, operationId: randomUUID(), action };
+  await assert.rejects(
+    manage(server.hostDir, "paper", command, () => {}),
+    /Select renv.lock/,
+  );
+  await assert.rejects(
+    manage(server.hostDir, "paper", { ...command, engine: "julia", action: { ...action, file: "ignored" } }, () => {}),
+    /Select renv.lock/,
+  );
+  assert.equal(
+    (await ws.refused("environment.manage", { command: { ...command, action: { ...action, file: "ignored" } } }))[0],
+    "UNAUTHORIZED",
+  );
+});

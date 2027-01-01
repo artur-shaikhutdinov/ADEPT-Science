@@ -8,6 +8,7 @@ export const environmentCommand = z.strictObject({
   engine: z.enum(["r", "julia", "python", "lean4"]),
   operationId: z.uuid(),
   action: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("renv"), file: z.string().min(1).max(8192).optional() }),
     z.strictObject({ kind: z.literal("source"), directory: z.string().min(1).max(8192).optional() }),
     z.strictObject({ kind: z.literal("build"), planDigest: checksum }),
     z.strictObject({ kind: z.literal("versions") }),

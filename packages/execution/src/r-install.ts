@@ -27,7 +27,61 @@ const item = z.object({
   size: z.number().int().positive().max(1500000000),
 });
 const specs = ["r-base=4.6.2", "r-irkernel=1.3.2", "r-renv=1.3.1"];
-export function rPlan(platform: string, raw: unknown) {
+// An explicit conda-forge translation of CRAN pins. No renv hooks, repository
+// URLs or code from the input file are evaluated or passed to the resolver.
+const pin = z.strictObject({
+  name: z.string().regex(/^[A-Za-z][A-Za-z0-9.]{0,99}$/),
+  version: z
+    .string()
+    .regex(/^[0-9]+(?:[.-][0-9]+)+$/)
+    .max(64),
+});
+const lockSchema = z.strictObject({ sha256: hash, pins: z.array(pin).min(1).max(256) });
+type Lock = z.infer<typeof lockSchema>;
+export function parseRLock(bytes: Buffer): Lock {
+  if (bytes.length > 1048576) throw Error("Oversized renv.lock");
+  const input = z
+    .object({
+      R: z.object({ Version: z.literal("4.6.2") }),
+      Packages: z.record(
+        z.string(),
+        z.object({
+          Package: z.string(),
+          Version: z.string(),
+          Source: z.literal("Repository"),
+          Repository: z.literal("CRAN"),
+        }),
+      ),
+    })
+    .parse(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes)));
+  const seen = new Set<string>();
+  const pins = Object.entries(input.Packages).map(([name, p]) => {
+    const id = name.toLowerCase();
+    if (name !== p.Package || seen.has(id) || id === "base" || name.endsWith("."))
+      throw Error("Ambiguous renv.lock package");
+    seen.add(id);
+    return { name, version: p.Version };
+  });
+  return lockSchema.parse({ sha256: digest(bytes), pins });
+}
+export async function readRLock(file: string) {
+  const info = await fs.lstat(file);
+  if (!info.isFile() || info.size > 1048576) throw Error("Expected a regular renv.lock up to 1 MiB");
+  return parseRLock(await fs.readFile(file));
+}
+const condaPin = (p: Lock["pins"][number]) => "r-" + p.name.toLowerCase() + "=" + p.version.replaceAll("-", "_");
+export async function verifyRPins(prefix: string, lock: Lock) {
+  for (const p of lockSchema.parse(lock).pins) {
+    const description = await fs.readFile(path.join(prefix, "lib", "R", "library", p.name, "DESCRIPTION"), "utf8");
+    if (
+      /^Package:[ \t]*(\S+)[ \t]*$/m.exec(description)?.[1] !== p.name ||
+      /^Version:[ \t]*(\S+)[ \t]*$/m.exec(description)?.[1] !== p.version
+    )
+      throw Error("Installed R package differs from renv.lock: " + p.name);
+  }
+}
+export function rPlan(platform: string, raw: unknown, lock?: Lock) {
+  if (lock) lock = lockSchema.parse(lock);
   const config = targets[platform];
   if (!config) throw Error("Unsupported R platform");
   const [subdir, managerDigest] = config;
@@ -38,16 +92,20 @@ export function rPlan(platform: string, raw: unknown) {
     names.size !== packages.length ||
     bytes > 4_000_000_000 ||
     packages.some(p => !p.url.includes("/noarch/") && !p.url.includes("/" + subdir + "/")) ||
-    !specs.every(s => packages.some(p => p.name + "=" + p.version === s))
+    ![...specs, ...(lock?.pins.map(condaPin) ?? [])].every(s => packages.some(p => p.name + "=" + p.version === s))
   )
     throw Error("Unexpected R package plan");
-  const plan = { platform, managerDigest, release, packages, bytes };
+  const plan = { platform, managerDigest, release, packages, bytes, ...(lock ? { lock } : {}) };
   return { ...plan, planDigest: digest(canonical(plan)) };
 }
 
-// Trusted CLI only. Resolve once, then install exactly the reviewed archive URLs
+// Trusted local commands only. Resolve once, then install exactly the reviewed archive URLs
 // and digests. Never read a project's .condarc, run link scripts or activate a shell.
-export async function prepareR(host: string, approved?: string, signal?: AbortSignal) {
+export async function prepareR(host: string, approved?: string, signal?: AbortSignal, lock?: Lock) {
+  if (lock) {
+    lock = lockSchema.parse(lock);
+    if (approved) throw Error("Install uses the reviewed plan only");
+  }
   const platform = process.platform + "-" + process.arch;
   const config = targets[platform];
   if (!config) throw Error("Unsupported R platform");
@@ -57,8 +115,10 @@ export async function prepareR(host: string, approved?: string, signal?: AbortSi
   const plans = path.join(base, "r-plans");
   await fs.mkdir(plans, { recursive: true, mode: 0o700 });
   const exe = path.join(base, "micromamba-" + release + "-" + suffix);
-  const read = async (id: string) =>
-    rPlan(platform, JSON.parse(await fs.readFile(path.join(plans, hash.parse(id) + ".json"), "utf8")));
+  const read = async (id: string) => {
+    const raw = JSON.parse(await fs.readFile(path.join(plans, hash.parse(id) + ".json"), "utf8"));
+    return Array.isArray(raw) ? rPlan(platform, raw) : rPlan(platform, raw.packages, lockSchema.parse(raw.lock));
+  };
   const plan = approved === undefined ? undefined : await read(approved);
   if (plan && plan.planDigest !== approved) throw Error("Changed R package plan");
   if (
@@ -113,7 +173,14 @@ export async function prepareR(host: string, approved?: string, signal?: AbortSi
         flag: "wx",
       });
       args.push("--file", file);
-    } else args.push("--dry-run", "--override-channels", "--channel", "conda-forge", ...specs);
+    } else
+      args.push(
+        "--dry-run",
+        "--override-channels",
+        "--channel",
+        "conda-forge",
+        ...new Set([...specs, ...(lock?.pins.map(condaPin) ?? [])]),
+      );
     const { stdout } = await promisify(execFile)(exe, args, {
       cwd: stage,
       env,
@@ -125,10 +192,13 @@ export async function prepareR(host: string, approved?: string, signal?: AbortSi
     const result = JSON.parse(stdout);
     if (result.success !== true) throw Error("R preparation failed");
     if (!plan) {
-      const preview = rPlan(platform, result.actions.LINK);
+      const preview = rPlan(platform, result.actions.LINK, lock);
       const dest = path.join(plans, preview.planDigest + ".json");
       await fs
-        .writeFile(dest, canonical(preview.packages), { flag: "wx", mode: 0o600 })
+        .writeFile(dest, canonical(lock ? { packages: preview.packages, lock } : preview.packages), {
+          flag: "wx",
+          mode: 0o600,
+        })
         .catch(async (e: NodeJS.ErrnoException) => {
           if (e.code !== "EEXIST" || (await read(preview.planDigest)).planDigest !== preview.planDigest) throw e;
         });
@@ -150,6 +220,7 @@ export async function prepareR(host: string, approved?: string, signal?: AbortSi
       if (!st.isFile() || st.size !== pkg.size || (await fileDigest(archive, signal)) !== pkg.sha256)
         throw Error("R archive integrity failure: " + pkg.name);
     }
+    if (plan.lock) await verifyRPins(prefix, plan.lock);
     signal?.throwIfAborted();
     return {
       ...(await registerNative(host, "r", prefix, undefined, undefined, true, plan.planDigest, signal)),

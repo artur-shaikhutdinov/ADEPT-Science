@@ -542,9 +542,19 @@ try {
     await win.state(s => s.notebookSaved.includes("v1"), "Notebook revision persisted to the opened project");
     await win.run("click", "notebook-expand");
     await win.state(
-      s => s.notebookCentered && s.notebookSaved.includes("v1") && s.notebookTrace.includes("v1"),
+      s => s.notebookCentered && s.notebookSaved.includes("v1"),
       "Notebook follows the active workspace tab",
     );
+    // On narrow windows expansion dismisses the overlay to expose the editor.
+    async function showTrace() {
+      if (!(await win.run("read")).rightRailVisible) await win.run("click", "toggle-right-rail");
+      return win.state(
+        s => s.notebookCentered && s.notebookTrace.includes("v1"),
+        "Notebook trace shows the centered revision",
+      );
+    }
+    const tracePanel = await showTrace();
+    if (tracePanel.rightRailOverlay) await win.run("click", "toggle-right-rail");
     if (process.env.ADEPT_E2E_KERNELS) {
       await win.run("click", "notebook-run-toggle");
       for (const engine of ["python", "lean4"]) {
@@ -603,11 +613,14 @@ try {
         assert.ok(!result.notebookFault, result.notebookFault);
         record("notebook-live-" + engine, { text: result.notebookResult });
         if (engine === "julia") {
+          await showTrace();
           await win.run("click", "notebook-trace-run-1");
           await win.state(
             s => s.notebookResult?.includes("[1] 42") && s.notebookTrace.includes("Julia"),
             "Review earlier R run from the inspector",
           );
+          if (tracePanel.rightRailOverlay && (await win.run("read")).rightRailVisible)
+            await win.run("click", "toggle-right-rail");
         }
       }
     }
