@@ -162,6 +162,9 @@ export type WorktreeContext = { project: Project; root: string; hostDir: string;
 // Disallow removal while an agent is being started, including the interval
 // before its SessionStarted receipt becomes visible.
 const opening = new WeakMap<Project, Set<string>>();
+export function worktreeBusy(project: Project): boolean {
+  return creating.has(project) || (opening.get(project)?.size ?? 0) > 0;
+}
 export async function inWorktree<T>(
   ctx: WorktreeContext,
   id: string,

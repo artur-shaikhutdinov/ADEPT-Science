@@ -78,9 +78,10 @@ const DEFAULT_SEGMENT_MAX_BYTES = 16 * 1024 * 1024;
  * older build would take over a state made by events that it does not know, instead of refusing the project with
  * PROJECT_TOO_NEW. Another format makes it replay the journal. So this changes with every new event type or event schema,
  * with the shape of ProjectState, and when the same events give another state. The formats before were "v063b", with
- * `BindingDecisionWithdrawn` (#110) "v063b-withdrawn", and "v063b-reaccepted". Since #206 a session has its chat.
+ * `BindingDecisionWithdrawn` (#110) "v063b-withdrawn", "v063b-reaccepted", and "v063b-chat-sessions" (#206). Since V-06.4
+ * (#216) the journal includes skills, worktrees, notebooks, Lean receipts, and scoped graph edges.
  */
-const CHECKPOINT_SCHEMA = "v063b-chat-sessions";
+const CHECKPOINT_SCHEMA = "v064-skills-worktrees-notebooks-scope";
 
 const SEGMENT_FILE_RE = /^seg-(\d{6})\.ndjson$/;
 

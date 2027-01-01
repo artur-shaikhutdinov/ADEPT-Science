@@ -77,7 +77,10 @@ const registerAgent = ({ call }: Client) =>
   });
 
 test("harness.session.start: what reaches the manager, in the name of the client that asked", async t => {
-  const { harness, ipc, ws } = await harnessHost(t);
+  const { harness, ipc, ws, root } = await harnessHost(t);
+  const sub = path.join(root, "sub");
+  fs.mkdirSync(sub, { recursive: true });
+  const realSub = fs.realpathSync(sub);
   const calls = answerFor(t, harness, { startSession: async () => ({ sessionId: "new" }) });
   const nothing = {
     sessionId: undefined,
@@ -95,14 +98,14 @@ test("harness.session.start: what reaches the manager, in the name of the client
     model: "m",
     permissionMode: "auto",
     parentSessionId: "parent",
-    cwd: "/work",
+    cwd: "sub",
     allowUnverifiedAuth: true,
     resumeThreadId: "thread-1",
   };
   const rows: [params: object, meta: object, expected: object][] = [
     // No mode is not "supervised" here: the manager takes the default of the settings.
     [{}, {}, nothing],
-    [all, {}, { ...nothing, ...all }],
+    [all, {}, { ...nothing, ...all, cwd: realSub }],
     [{ requestId: "in-params" }, {}, { ...nothing, requestId: "in-params" }],
     [{ requestId: "in-params" }, { requestId: "in-meta" }, { ...nothing, requestId: "in-meta" }],
     [
@@ -118,6 +121,13 @@ test("harness.session.start: what reaches the manager, in the name of the client
     [{ isBlindReview: false }, {}, nothing],
   ];
   for (const { name, clientId, call, refused } of [ipc, ws]) {
+    for (const badCwd of ["/work", ".."]) {
+      assert.equal(
+        (await refused("harness.session.start", { cwd: badCwd }))[0],
+        "INVALID_REQUEST",
+        `${name}: ${badCwd}`,
+      );
+    }
     for (const [params, meta, expected] of rows) {
       const answer = await call("harness.session.start", { profileId: "", ...params }, meta);
       assert.deepEqual(answer, { sessionId: "new" });

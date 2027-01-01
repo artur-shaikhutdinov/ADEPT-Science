@@ -51,17 +51,29 @@ export async function fetchSkillFiles(stage: string, remote: string) {
     GIT_TERMINAL_PROMPT: "0",
     GIT_LFS_SKIP_SMUDGE: "1",
   });
-  const args = [
-    "--no-pager",
-    "-c",
-    "core.hooksPath=" + path.join(stage, "disabled-hooks"),
-    "-c",
-    "fetch.fsckObjects=true",
-    "-c",
-    "maintenance.auto=false",
-    "-c",
-    "gc.auto=0",
+  const disabledHooks = path.join(stage, "disabled-hooks");
+  const configPairs: Array<[string, string]> = [
+    ["core.hooksPath", disabledHooks],
+    ["core.fsmonitor", "false"],
+    ["core.alternateRefsCommand", ""],
+    ["uploadpack.packObjectsHook", ""],
+    ["core.askPass", ""],
+    ["fetch.fsckObjects", "true"],
+    ["transfer.fsckObjects", "true"],
+    ["maintenance.auto", "false"],
+    ["gc.auto", "0"],
   ];
+  if (transport !== "ssh") {
+    configPairs.push(["core.sshCommand", "false"]);
+  }
+  // Propagate safety overrides via GIT_CONFIG_COUNT so child git-upload-pack
+  // processes spawned for local file:// fetches cannot execute repo-local hooks.
+  env.GIT_CONFIG_COUNT = String(configPairs.length);
+  configPairs.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  const args = ["--no-pager", ...configPairs.flatMap(([key, value]) => ["-c", `${key}=${value}`])];
   if (transport === "ssh") {
     env.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
     env.GIT_SSH_COMMAND =
@@ -78,6 +90,18 @@ export async function fetchSkillFiles(stage: string, remote: string) {
       "credential.helper=" +
         (process.platform === "darwin" ? "osxkeychain" : process.platform === "win32" ? "manager" : "libsecret"),
     );
+  } else if (transport === "file") {
+    for (const candidate of [
+      path.join(remote, ".git", "objects", "info", "alternates"),
+      path.join(remote, "objects", "info", "alternates"),
+    ]) {
+      try {
+        const text = await fs.readFile(candidate, "utf8");
+        if (text.trim().length > 0) throw Error("Untrusted Git alternates are not allowed");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }
   }
   const bare = path.join(stage, "repo");
   await fs.mkdir(bare);

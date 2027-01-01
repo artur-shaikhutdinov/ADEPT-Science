@@ -28,17 +28,16 @@ async function fixedPlan(engine: "python" | "lean4") {
   ];
   const packages: string[] = [];
   if (isPython) {
-    const lock = await readFile(appFile("science/ipykernel.lock"));
+    const lockText = (await readFile(appFile("science/ipykernel.lock"), "utf8")).replaceAll("\r\n", "\n");
     sources.push(
       "https://github.com/astral-sh/python-build-standalone",
       "https://pypi.org/simple",
-      "ipykernel.lock · " + digest(lock),
+      "ipykernel.lock · " + digest(Buffer.from(lockText, "utf8")),
     );
     packages.push(
       "Python " + python,
-      ...lock
-        .toString()
-        .split(/\r?\n/)
+      ...lockText
+        .split("\n")
         .filter(s => /^[a-zA-Z0-9_.-]+==/.test(s))
         .map(s => s.replace(/\\$/, "").trim()),
     );
@@ -52,8 +51,8 @@ async function fixedPlan(engine: "python" | "lean4") {
 }
 export function environmentManager() {
   let pending: { projectId: string; directory: string; planDigest: string } | undefined;
-  const jobs = new Map<string, { key: string; controller: AbortController }>();
-  return async (
+  const jobs = new Map<string, { key: string; controller: AbortController; done: Promise<void> }>();
+  const run = async (
     host: string,
     projectId: string,
     command: EnvironmentCommand,
@@ -70,7 +69,11 @@ export function environmentManager() {
     checkTrust();
     if (job) throw new ServiceError("CONFIG_CONFLICT", "Environment busy");
     const controller = new AbortController();
-    jobs.set(engine, { key, controller });
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => {
+      finish = resolve;
+    });
+    jobs.set(engine, { key, controller, done });
     const { signal } = controller;
     try {
       if (action.kind === "mathlib") {
@@ -203,6 +206,20 @@ export function environmentManager() {
       throw new ServiceError("INVALID_REQUEST", "Environment preparation or verification failed");
     } finally {
       jobs.delete(engine);
+      finish();
     }
   };
+  return Object.assign(run, {
+    busy: () => jobs.size > 0,
+    stop: async (deadline: number) => {
+      const running = [...jobs.values()];
+      for (const j of running) j.controller.abort();
+      if (!running.length) return;
+      const ms = Math.max(0, deadline - performance.now());
+      await Promise.race([
+        Promise.allSettled(running.map(j => j.done)),
+        new Promise<void>(resolve => setTimeout(resolve, ms).unref()),
+      ]);
+    },
+  });
 }

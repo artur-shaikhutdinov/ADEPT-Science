@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { runLeanCells } from "../../../packages/execution/src/lean.ts";
 import { fileDigest } from "../../../packages/execution/src/archives.ts";
 import { version as leanVersion } from "../../../packages/execution/src/lean-install.ts";
-import { kernelFolder, kernelProfile, python } from "../../../packages/execution/src/kernel-install.ts";
+import { kernelFolder, kernelProfile, lockFileDigest, python } from "../../../packages/execution/src/kernel-install.ts";
 
 import { randomUUID } from "node:crypto";
 import { notebookVersionSchema, notebookLimit } from "../../../packages/contracts/src/index.ts";
@@ -264,10 +264,7 @@ export async function environments(hostDir: string): Promise<NotebookEnvironment
           };
         }
         const profile = kernelProfile(hostDir);
-        if (
-          (await fileDigest(profile.exe)) !== profile.executableDigest ||
-          (await fileDigest(appFile("science/ipykernel.lock"))) !== profile.lockDigest
-        )
+        if ((await fileDigest(profile.exe)) !== profile.executableDigest || lockFileDigest() !== profile.lockDigest)
           throw Error();
         info.packages = (await fs.promises.readdir(profile.dependencies))
           .filter(name => /^[a-z0-9_.+-]+\.dist-info$/i.test(name))

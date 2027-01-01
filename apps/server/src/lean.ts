@@ -6,7 +6,19 @@ import { checkLeanFile } from "../../../packages/execution/src/lean.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
 import { leanReceiptSignature } from "./dataLinks.ts";
 
-const active = new WeakSet<Project>();
+const active = new WeakMap<Project, { controller: AbortController; done: Promise<void> }>();
+
+export function leanBusy(p: Project): boolean {
+  return active.has(p);
+}
+
+export async function stopLean(p: Project, deadline: number): Promise<void> {
+  const entry = active.get(p);
+  if (!entry) return;
+  entry.controller.abort();
+  const ms = Math.max(0, deadline - performance.now());
+  await Promise.race([entry.done, new Promise<void>(resolve => setTimeout(resolve, ms).unref())]);
+}
 function proofOf(p: Project, target: LeanTarget) {
   const proof = p.results.get(target.attemptId)?.artifacts.find(a => a.artifactId === target.artifactId);
   if (proof?.kind !== "proof" || proof.sourceDigest !== target.sourceDigest)
@@ -78,12 +90,18 @@ export async function checkProof(
   if (p.objectByteLength(proof.sourceDigest) > 1024 * 1024)
     throw new ServiceError("INVALID_REQUEST", "Lean file exceeds 1 MiB");
   const source = new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(p.bytes(proof.sourceDigest));
-  active.add(p);
+  const controller = new AbortController();
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => {
+    finish = resolve;
+  });
+  active.set(p, { controller, done });
   try {
     const result = await checkLeanFile(
       { prefix, version, executableSha256 },
-      { source, theorem: proof.theorem, stagingRoot: hostDir },
+      { source, theorem: proof.theorem, stagingRoot: hostDir, signal: controller.signal },
     );
+    if (controller.signal.aborted) throw new ServiceError("CONFIG_CONFLICT", "Lean check cancelled");
     proofOf(p, target);
     if (result.sourceDigest !== target.sourceDigest) throw new ServiceError("CONFIG_CONFLICT", "Source digest changed");
     const body = {
@@ -102,5 +120,6 @@ export async function checkProof(
     return latestProof(p, target, requestId)!;
   } finally {
     active.delete(p);
+    finish();
   }
 }

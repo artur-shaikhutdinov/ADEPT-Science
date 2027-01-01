@@ -4,7 +4,6 @@ import { registerNative, nativeDiff, nativeVersions, restoreNative } from "../pa
 import { prepareRSource } from "../packages/execution/src/r-source.ts";
 import { installKernel } from "../packages/execution/src/kernel-install.ts";
 import { skillPortability } from "../packages/domain/src/skill-selection.ts";
-import { previewGitSkills, activateGitSkills } from "../apps/server/src/skills.ts";
 import { mathlibPlan, installMathlib } from "../packages/execution/src/mathlib.ts";
 import { checkLakeProject } from "../packages/execution/src/lake.ts";
 import { installLean, version as leanVersion } from "../packages/execution/src/lean-install.ts";
@@ -839,11 +838,19 @@ async function runCommand(cmd: string, args: string[]) {
       case "skill": {
         if (args[0] === "fetch" && (args.length === 4 || (args.length === 5 && args[4] === "--allow-copy"))) {
           const { projectId } = await openProject(client, args[1]);
-          return await previewGitSkills(resolveHostDir(), projectId, args[2], args[3], args.length === 5);
+          return await client.request(
+            "skill.library",
+            { command: { kind: "preview", id: args[2], remote: args[3], allowCopy: args.length === 5 } },
+            { projectId },
+          );
         }
         if (args[0] === "activate" && args.length === 3) {
           const { projectId } = await openProject(client, args[1]);
-          return await activateGitSkills(resolveHostDir(), projectId, args[2]);
+          return await client.request(
+            "skill.library",
+            { command: { kind: "activate", reviewDigest: args[2] } },
+            { projectId },
+          );
         }
         const [action, root, skillId, version, digest, expected] = args;
         if (action === "portability" && root && args.length === 2) {

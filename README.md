@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/096a489d-8bd9-4b72-ba30-d221c48e43ad
 
 ## Key Capabilities
 
-- **Multi-harness AI orchestration:** 10 built-in AI coding/research harnesses plus custom `acp:<slug>` profiles behind a single local Host Control Plane (`216` typed RPC methods), with session resume, `Plan Gate` approval workflows, OS approval notifications, and native 3-OS Keychain credential isolation.
+- **Multi-harness AI orchestration:** 10 built-in AI coding/research harnesses plus custom `acp:<slug>` profiles behind a single local Host Control Plane (`255` typed RPC methods), with session resume, `Plan Gate` approval workflows, OS approval notifications, and native 3-OS Keychain credential isolation.
 - **Verifiable scientific computation:** AST-safe SymPy CAS (no `eval`), SciPy ODE solvers, Pint SI dimensional analysis, JCGM 100/101 GUM + Monte Carlo metrology, weighted calibration fits, and an MCP stdio server exposing verified tools directly to agents.
 - **OS-level sandboxes & project trust:** Isolated script, git, and TeX execution via `bubblewrap` + systemd cgroup v2 (`MemoryMax`/`TasksMax`) on Linux, `sandbox-exec` on macOS, and Win32 Job Objects + AppContainer on Windows, with host-enforced project trust (`ProjectTrustStore`) and sandboxed read-only `git`.
 - **Tamper-evident provenance & blind cross-harness review:** Append-only NDJSON journal, sharded SHA-256 content-addressed store, epistemic research & change-impact graphs, immutable `EvidencePacket` blind review dispatch, and withdrawable audit-logged review decisions.
@@ -37,7 +37,7 @@ Completed milestones are verified across **Windows (`windows-latest`), Linux (`u
 | **V-06.2** | Complete (`PR #31`–`#32`) | Host-persisted `HostConfigStore`, native 3-OS Keychain (`adept-win-keychain.exe` / `security` / `secret-tool`), per-harness env isolation, `StreamingSecretScrubber`, full-lifecycle `supervised` ceiling, portable conformance agents & 7-tab `SettingsView` | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
 | **V-06.3** | Complete (`PR #33`–`#45`, `#48`) | Task-scoped `Plan Gate` & revisions (`V-06.3-A`); V2 scientific store & manuscript bindings (`V-06.3-B`); indexed datasets, charts, fits & vector PDF export (`V-06.3-C`); Scientific Workbench & cross-project table comparisons (`V-06.3-D`); linked manuscripts, 8 LaTeX templates, Tectonic PDF, PDF.js reader & Zotero sync (`V-06.3-E`) | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
 | **V-06 Audit & Hardening** | Complete (`PR #47`, `#52`, `#54`, `#67`–`#214`) | Security hardening (`SEC-01`–`SEC-06`: `adept://app` scheme, Origin/Host allow-lists, Linux systemd cgroup v2 caps, sandboxed read-only `git` & `ProjectTrustStore`), `R0`–`R6` refactor (Prettier, `oxlint`, global `strict: true`, 216 typed RPC methods, modular `handlers/`, decomposed `App.tsx`, structured host logging), `v0.0.1` pre-release packaging (`PR #94`), withdrawable review decisions, persistent agent session resume, constant-`y` metrology hardening & fast docs-only CI | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
-| **V-06.4** | [PR #216](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/216) after [PR #215](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/215) | Skill pins and distribution policy, managed Git worktrees, reviewed transfers, scoped model relationships, ACP session binding, isolated Lean file checks and versioned notebooks with a shared center/inspector editor and isolated Python and Lean batches. Desktop previews pinned Python and Lean installation plans, shows staging progress and lets researchers reopen previous runs from Notebook Trace. Local IJulia and IRkernel profiles support staged validation, package comparison, activation and rollback. Clean notebook replay reports output and widget differences per cell. Live Python, Julia and R sessions track stale inputs. Named Python parameter copies retain their originating run and profile. Reviewed R profiles support CRAN version pins available through conda-forge. Lean can compile selected Mathlib imports in isolation. The US-086 acceptance scenario passed with all three Jupyter kernels on all three platforms. | [Three-OS CI passed at 712fa4f](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/53151424030) · [Latest checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/216/checks) |
+| **V-06.4** | Complete (`PR #216` + `V-06.4.1`) | `SkillRegistry` (4 sources, pins, distribution policy, Git libraries), managed Git worktrees, reproducible Python/R/Julia/Lean environments (`uv`/`elan`/conda-forge/Mathlib), Lean 4 & Lake verification, executable notebooks with live sessions & parameter snapshots, MCP session binding, scoped `refines`/`exception` graph edges, preliminary 3-OS Clean-Room checks, and Wave 1 hardening (`CHECKPOINT_SCHEMA`, `cwd` confinement, local `skill-fetch`/CLI IPC, MCP socket & thread guards, host shutdown tracking, bounded `impactTree`, `.gitattributes` LF lockfile) | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
 | **V-06.5 – V-06.6** | Planned | Streaming `.adept.tar.gz` transfers, 4 reference tasks (incl. Lean 4 & NumPy/PyTorch), and Manuscript Studio v2 | — |
 | **V-07** | Planned | `zh-CN` UI localization, honest 10-harness qualification matrix (`conformancePassed` vs `liveVerified`), and audited 3-OS offline TeX distribution | — |
 
@@ -57,7 +57,7 @@ Completed milestones are verified across **Windows (`windows-latest`), Linux (`u
 
 ```text
 packages/
-  contracts/            # Zod v4 schemas & 216 typed RPC v1 methods split by handler family (browser.ts = 0 node: imports)
+  contracts/            # Zod v4 schemas & 255 typed RPC v1 methods split by handler family (browser.ts = 0 node: imports)
   domain/               # Pure deterministic reducers, epistemic graph, stale propagation & review rules (0 Node I/O)
   storage/              # Segmented NDJSON journal, sharded SHA-256 CAS, O(Delta) SQLite index & single-writer lock
   execution/            # Frozen snapshots, 3-OS sandboxes (bwrap + systemd cgroup v2 / seatbelt / Win32 Job + AppContainer), sandboxed read-only git
@@ -83,7 +83,7 @@ flowchart TB
 
   subgraph Host["Local Host Control Plane (apps/server)"]
     hostCore["Auth, WS/IPC & Project Registry"]
-    hostHandlers["Typed RPC Handlers (216 methods)"]
+    hostHandlers["Typed RPC Handlers (255 methods)"]
     hostPapers["Manuscripts & Tectonic PDF"]
     hostRefs["Datasets, Citations & Zotero"]
   end

@@ -58,10 +58,11 @@ export type ProjectsHost = ProjectHost<"projectId" | "project" | "journalSubs" |
   inboxSubs: Pick<Map<string, (inbox: InboxState) => void>, "set" | "has" | "delete">;
   /** Finds a file that ships with the app. Only `host.ts` can: it looks from its own place in the source or the bundle. */
   resolveAppAsset: (relPath: string) => string;
+  manageEnvironment?: ReturnType<typeof environmentManager>;
 };
 
 export function projectsHandlers(host: ProjectsHost) {
-  const manage = environmentManager();
+  const manage = host.manageEnvironment ?? environmentManager();
   return {
     mapped: {
       "host.projects.list": () => {

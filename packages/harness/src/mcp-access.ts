@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
 import net from "node:net";
 import { once } from "node:events";
 import path from "node:path";
@@ -21,11 +22,24 @@ export function revokeScienceAccess(transport: object) {
 // may claim it once. The token is never part of the shared project config.
 export async function scienceAccess(transport: object, scope: McpScope, allowed: () => boolean) {
   revokeScienceAccess(transport);
-  const name = "adept-" + randomBytes(12).toString("hex");
-  const endpoint =
-    process.platform === "win32"
-      ? "\\\\.\\pipe\\" + name
-      : path.join(os.tmpdir().length > 60 ? "/tmp" : os.tmpdir(), name);
+  let socketDir: string | undefined;
+  let endpoint: string;
+  if (process.platform === "win32") {
+    endpoint = "\\\\.\\pipe\\adept-" + randomBytes(12).toString("hex");
+  } else {
+    const baseTmp = os.tmpdir().length > 50 ? "/tmp" : os.tmpdir();
+    socketDir = fs.mkdtempSync(path.join(baseTmp, "adept-mcp-"));
+    fs.chmodSync(socketDir, 0o700);
+    endpoint = path.join(socketDir, "s.sock");
+  }
+  const cleanupDir = () => {
+    if (!socketDir) return;
+    try {
+      fs.rmSync(socketDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of the per-session socket directory on revoke or listen failure.
+    }
+  };
   // A fixed prefix avoids buffering arbitrary hexadecimal stream suffixes as possible key fragments.
   const token = "ADEPT_MCP_v1_" + randomBytes(32).toString("hex");
   const identity = JSON.stringify(scope);
@@ -59,13 +73,33 @@ export async function scienceAccess(transport: object, scope: McpScope, allowed:
     });
   });
   server.maxConnections = 8;
-  server.listen(endpoint);
-  await once(server, "listening");
-  server.unref();
-  active.set(transport, () => {
+  try {
+    server.listen(endpoint);
+    await once(server, "listening");
+    if (process.platform !== "win32") {
+      fs.chmodSync(endpoint, 0o600);
+    }
+  } catch (err) {
+    try {
+      server.close();
+    } catch {
+      // Ignore close error on a server that failed to listen.
+    }
+    cleanupDir();
+    throw err;
+  }
+  const revoke = () => {
+    if (revoked) return;
     revoked = true;
     for (const socket of sockets) socket.destroy();
     server.close();
+    cleanupDir();
+  };
+  server.on("error", () => {
+    // Post-listen socket/pipe errors revoke access instead of crashing the host daemon.
+    revoke();
   });
+  server.unref();
+  active.set(transport, revoke);
   return { ADEPT_MCP_ENDPOINT: endpoint, ADEPT_MCP_TOKEN: token, ADEPT_MCP_SCOPE: identity };
 }
