@@ -9,7 +9,7 @@ export function NotebookEnvironmentManager({
   refresh,
 }: {
   projectId: string;
-  engine: "r" | "julia";
+  engine: EnvironmentCommand["engine"];
   locale: Locale;
   refresh: () => void;
 }) {
@@ -29,6 +29,7 @@ export function NotebookEnvironmentManager({
     [projectId, engine, manage],
   );
   if (!manage) return null;
+  const fixed = engine === "python" || engine === "lean4";
   async function send(action: EnvironmentCommand["action"]) {
     if (!manage || operation.current) return;
     const operationId = crypto.randomUUID();
@@ -54,10 +55,13 @@ export function NotebookEnvironmentManager({
   return (
     <details style={{ overflowWrap: "anywhere" }}>
       <summary data-testid="environment-manager">{t("notebook.manage")}</summary>
-      <p>{t("notebook.manageInfo")}</p>
-      <button data-testid="environment-versions" disabled={!!busy} onClick={() => void send({ kind: "versions" })}>
-        {t("notebook.versions")}
-      </button>
+      <p>{t(fixed ? "notebook.fixedProfile" : "notebook.manageInfo")}</p>
+      {reply?.kind === "activated" && <p role="status">{t("notebook.profileReady")}</p>}
+      {!fixed && (
+        <button data-testid="environment-versions" disabled={!!busy} onClick={() => void send({ kind: "versions" })}>
+          {t("notebook.versions")}
+        </button>
+      )}
       <button data-testid="environment-plan" disabled={!!busy} onClick={() => void send({ kind: "plan" })}>
         {t("notebook.plan")}
       </button>
@@ -139,7 +143,7 @@ export function NotebookEnvironmentManager({
             ))}
           </ol>
           <button onClick={() => void send({ kind: "install", planDigest: reply.planDigest })}>
-            {t("notebook.stage")}
+            {t(fixed ? "notebook.installFixed" : "notebook.stage")}
           </button>
         </>
       )}

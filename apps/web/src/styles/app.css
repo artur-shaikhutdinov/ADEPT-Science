@@ -1400,6 +1400,37 @@ html[data-desktop="darwin"] .settings-topbar {
 .notebook-panel > p {
   margin: 0;
 }
+.notebook-trace-panel {
+  display: grid;
+  gap: 10px;
+  margin-block: 14px;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+}
+.notebook-trace-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  max-height: 30vh;
+  overflow: auto;
+}
+.notebook-trace-list button {
+  display: grid;
+  text-align: left;
+  gap: 2px;
+  grid-template-columns: minmax(0, 1fr);
+  white-space: normal;
+}
+.notebook-trace-list button span {
+  font: 12px monospace;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.8;
+}
+.notebook-trace-list button[aria-current="true"] {
+  box-shadow: inset 3px 0 var(--accent);
+}
 .notebook-actions {
   display: flex;
   flex-wrap: wrap;

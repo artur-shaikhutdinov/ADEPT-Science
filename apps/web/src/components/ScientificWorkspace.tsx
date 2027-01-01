@@ -73,6 +73,7 @@ type DeskProviderProps = DeskProps & {
 };
 export type DeskValue = DeskProps & {
   notebookSlot: React.RefCallback<HTMLDivElement>;
+  traceSlot: React.RefCallback<HTMLDivElement>;
   open: (left: Ref, compare?: boolean) => void;
   /** Undefined while the chat is on the screen. */
   current: Tab | undefined;
@@ -187,6 +188,7 @@ export function DeskProvider({
   openAttempt,
 }: DeskProviderProps) {
   // Keep a single editor mounted when moving between the rail and the center.
+  const [trace, traceSlot] = useState<HTMLDivElement | null>(null);
   const [surface] = useState(() => (typeof document === "undefined" ? null : document.createElement("div")));
   const notebookSlot = React.useCallback(
     (el: HTMLDivElement | null) => {
@@ -429,6 +431,7 @@ export function DeskProvider({
     <Context.Provider
       value={{
         notebookSlot,
+        traceSlot,
         pid,
         tid,
         client,
@@ -461,6 +464,7 @@ export function DeskProvider({
         {surface &&
           createPortal(
             <NotebookInspection
+              trace={trace}
               projectId={pid}
               locale={locale}
               rpc={pid && client ? requestsOf(client, pid) : undefined}

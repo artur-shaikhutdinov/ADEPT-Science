@@ -5,7 +5,7 @@ import { z } from "zod";
 const profileId = z.union([z.uuid(), z.literal("initial")]);
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 export const environmentCommand = z.strictObject({
-  engine: z.enum(["r", "julia"]),
+  engine: z.enum(["r", "julia", "python", "lean4"]),
   operationId: z.uuid(),
   action: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("source"), directory: z.string().min(1).max(8192).optional() }),
@@ -302,7 +302,9 @@ export const snapshotDifferences = z
     }),
   )
   .max(2048);
+export type KernelProgress = { phase: "staging"; files: number } | { phase: "executing" | "cleaning" };
 export type NotebookRun = NotebookBatch & {
+  progress?: KernelProgress;
   fault?: z.infer<typeof kernelFault>;
   runId: string;
   outcome: "running" | z.infer<typeof kernelExitSchema>["outcome"];

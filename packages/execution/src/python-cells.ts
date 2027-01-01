@@ -1,3 +1,4 @@
+import type { KernelProgress } from "../../contracts/src/notebook.ts";
 import type { LiveKernel } from "./live-kernel.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -173,6 +174,7 @@ export async function runPythonCells(
   sources: string[],
   signal?: AbortSignal,
   live?: LiveKernel,
+  progress?: (p: KernelProgress) => void,
 ) {
   signal?.throwIfAborted();
   const { dependencies } = runtime;
@@ -181,6 +183,7 @@ export async function runPythonCells(
     const [attemptIn, attemptOut, attemptTmp] = ["in", "out", "tmp"].map(name => path.join(attemptDir, name));
     for (const dir of [attemptIn, attemptOut, attemptTmp]) await fs.mkdir(dir);
     const tree = createHash("sha256");
+    let files = 0;
     async function stage(relative: string) {
       const dir = path.join(dependencies, relative);
       const entries = await fs.readdir(dir, { withFileTypes: true });
@@ -197,6 +200,7 @@ export async function runPythonCells(
           const bytes = await fs.readFile(path.join(dependencies, name), { signal });
           tree.update(JSON.stringify([name, digest(bytes)]));
           await fs.writeFile(target, bytes, { flag: "wx", signal });
+          progress?.({ phase: "staging", files: ++files });
         } else throw Error("Unexpected dependency entry");
       }
     }
@@ -235,6 +239,7 @@ export async function runPythonCells(
     )
       throw new KernelFault("kernelProfile", "Kernel environment changed");
     await live?.attach(attemptIn);
+    progress?.({ phase: "executing" });
     const result = await executeSandboxedOnce(spec, grant, signal, live?.chunk);
     const rows = checkedRows(result, result.stdout.toString("utf8"), sources);
     return {
@@ -246,6 +251,7 @@ export async function runPythonCells(
       sandbox: result.sandbox.driver,
     };
   } finally {
+    progress?.({ phase: "cleaning" });
     await fs.rm(attemptDir, { recursive: true, force: true, maxRetries: 5 });
   }
 }

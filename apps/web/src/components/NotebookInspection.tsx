@@ -3,6 +3,7 @@ import { NotebookEnvironmentManager } from "./NotebookEnvironmentManager.tsx";
 import { Preview } from "./MarkdownPreview.tsx";
 import { Plot } from "./ScientificPlot/Plot.tsx";
 import { useTranslate } from "../hooks/useTranslate.ts";
+import { createPortal } from "react-dom";
 import React from "react";
 import type { Send } from "../lib/dispatcher.ts";
 import {
@@ -28,10 +29,12 @@ function encode(bytes: Uint8Array) {
   return btoa(binary);
 }
 export function NotebookInspection({
+  trace,
   locale,
   rpc,
   projectId,
 }: {
+  trace: HTMLDivElement | null;
   projectId: string | null;
   locale: Locale;
   rpc?: Send;
@@ -207,8 +210,53 @@ export function NotebookInspection({
   const cell = view?.book.cells[position];
   return (
     <section className="attempt-card notebook-panel" data-testid={view ? "notebook-inspection" : "notebook-empty"}>
+      {trace &&
+        createPortal(
+          <>
+            <strong>{view?.name ?? t("inspector.notebookEmpty")}</strong>
+            {view?.saved && (
+              <small>
+                {t("notebook.history")} · v{view.saved.revision} · {view.saved.eventId.slice(0, 8)}
+                {dirty || editing !== undefined ? " *" : ""}
+              </small>
+            )}
+            {view && (
+              <strong>
+                {t("notebook.cells")} · {view.book.cells.length}
+              </strong>
+            )}
+            {view && view.book.cells.length > 0 && (
+              <div className="notebook-trace-list">
+                {view.book.cells.slice(Math.max(0, position - 12), position + 13).map((item, i) => {
+                  const n = Math.max(0, position - 12) + i;
+                  return (
+                    <button
+                      key={n}
+                      disabled={editing !== undefined || busy}
+                      aria-current={n === position ? "true" : undefined}
+                      onClick={() => setPosition(n)}
+                    >
+                      {n + 1} ·{" "}
+                      {item.kind === "code"
+                        ? t("notebook.code")
+                        : item.kind === "markdown"
+                          ? t("notebook.markdown")
+                          : item.kind === "raw"
+                            ? t("notebook.raw")
+                            : item.kind}
+                      <span>{item.source.slice(0, 120).split("\n")[0]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>,
+          trace,
+        )}
       <strong>{view?.name ?? t("inspector.notebookEmpty")}</strong>
-      <p className="muted">{t("notebook.static")}</p>
+      {view?.book.cells.some(c => c.outputs.length > 0) && !view.saved?.capturedRunId && (
+        <p className="muted">{t("notebook.static")}</p>
+      )}
       <input
         hidden
         ref={fileInput}
@@ -290,6 +338,7 @@ export function NotebookInspection({
       </fieldset>
       {rpc && view?.saved && !dirty && editing === undefined && (
         <NotebookBatch
+          trace={trace}
           projectId={projectId}
           onInsert={(after, widget) => {
             try {
@@ -435,6 +484,7 @@ export function NotebookInspection({
 }
 
 function NotebookBatch({
+  trace,
   notebookId,
   projectId,
   onPosition,
@@ -447,6 +497,7 @@ function NotebookBatch({
   current,
 }: {
   projectId: string | null;
+  trace: HTMLDivElement | null;
   rpc: Send;
   locale: Locale;
   notebookId: string;
@@ -608,12 +659,61 @@ function NotebookBatch({
       wait(false);
     }
   }
+  const runPanel = React.useRef<HTMLDetailsElement>(null);
   if (!positions.length) return null;
   const past = result && result.runId === selected && result.outcome !== "running" ? result : undefined;
   const sameEngine = past && (past.engine ?? "python") === engine;
   const sameProfile = profile?.state === "installed" && past?.profileDigest === profile.profileDigest;
   return (
-    <details>
+    <details ref={runPanel}>
+      {trace &&
+        rows.length > 0 &&
+        createPortal(
+          <>
+            <strong>
+              {t("notebook.runs")} · {rows.length}
+            </strong>
+            <div className="notebook-trace-list">
+              {rows.slice(0, 30).map(row => (
+                <button
+                  key={row.runId}
+                  data-testid={"notebook-trace-run-" + rows.indexOf(row)}
+                  disabled={!!running || busy}
+                  aria-current={row.runId === selected ? "true" : undefined}
+                  onClick={() => {
+                    if (runPanel.current) runPanel.current.open = true;
+                    setSelected(row.runId);
+                    if (row.positions.length) onPosition(row.positions[0]);
+                  }}
+                >
+                  {row.engine === "r"
+                    ? "R"
+                    : row.engine === "julia"
+                      ? "Julia"
+                      : row.engine === "lean4"
+                        ? "Lean 4"
+                        : "Python"}{" "}
+                  · {t(`notebook.${row.outcome}`)}
+                  <span>
+                    {row.runId.slice(0, 8)} ·{" "}
+                    {row.positions
+                      .slice(0, 10)
+                      .map(n => n + 1)
+                      .join(" → ")}
+                    {row.positions.length > 10 ? " …" : ""}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {past?.reportDigest && (
+              <details>
+                <summary>SHA-256</summary>
+                <code>{past.reportDigest}</code>
+              </details>
+            )}
+          </>,
+          trace,
+        )}
       <summary data-testid="notebook-run-toggle">
         {t("notebook.execute")} {running ? "…" : ""}
       </summary>
@@ -638,7 +738,7 @@ function NotebookBatch({
       </label>
       <p>{t(engine === "lean4" ? "notebook.leanClean" : "notebook.clean")}</p>
       <button onClick={() => refresh(n => n + 1)}>{t("notebook.refresh")}</button>
-      {inventory?.trusted && projectId && (engine === "r" || engine === "julia") && (
+      {inventory?.trusted && projectId && (
         <NotebookEnvironmentManager
           key={projectId + engine}
           projectId={projectId}
@@ -716,7 +816,7 @@ function NotebookBatch({
       )}
       <fieldset
         disabled={!!session || busy || !!running || !inventory?.trusted || profile?.state !== "installed"}
-        style={{ border: 0, padding: 0, minWidth: 0 }}
+        className="notebook-actions"
       >
         <button disabled={!positions.includes(current)} onClick={() => void run([current])}>
           {t("notebook.single")}
@@ -728,6 +828,12 @@ function NotebookBatch({
           {t("notebook.all")}
         </button>
       </fieldset>
+      {running && result?.runId === running.runId && result.outcome === "running" && result.progress && (
+        <p data-testid="notebook-progress" role="status">
+          {t(`notebook.${result.progress.phase}`)}{" "}
+          {result.progress.phase === "staging" ? result.progress.files.toLocaleString(locale) : null}
+        </p>
+      )}
       {running && (
         <button onClick={() => void rpc("notebook.cancel", { runId: running.runId }).catch(() => fail(true))}>
           {t("common.cancel")}

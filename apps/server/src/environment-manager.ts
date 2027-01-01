@@ -1,3 +1,8 @@
+import { readFile } from "node:fs/promises";
+import { appFile } from "../../../packages/contracts/src/index.ts";
+import { managerArtifacts } from "../../../packages/execution/src/managers.ts";
+import { installLean, leanDistribution, version as leanVersion } from "../../../packages/execution/src/lean-install.ts";
+import { installKernel, python } from "../../../packages/execution/src/kernel-install.ts";
 import { statfs } from "node:fs/promises";
 import {
   canonical,
@@ -11,6 +16,39 @@ import { prepareRSource } from "../../../packages/execution/src/r-source.ts";
 import { prepareR } from "../../../packages/execution/src/r-install.ts";
 import { nativeVersions, nativeDiff, restoreNative } from "../../../packages/execution/src/native-cells.ts";
 
+async function fixedPlan(engine: "python" | "lean4") {
+  const platform = process.platform + "-" + process.arch;
+  const [uv, elan] = managerArtifacts(platform);
+  const isPython = engine === "python";
+  const tool = isPython ? uv : elan;
+  const sources = [
+    tool.name + " " + tool.version + " · " + tool.sha256,
+    "https://github.com/" + tool.repo + "/releases/download/" + tool.version + "/" + tool.file,
+  ];
+  const packages: string[] = [];
+  if (isPython) {
+    const lock = await readFile(appFile("science/ipykernel.lock"));
+    sources.push(
+      "https://github.com/astral-sh/python-build-standalone",
+      "https://pypi.org/simple",
+      "ipykernel.lock · " + digest(lock),
+    );
+    packages.push(
+      "Python " + python,
+      ...lock
+        .toString()
+        .split(/\r?\n/)
+        .filter(s => /^[a-zA-Z0-9_.-]+==/.test(s))
+        .map(s => s.replace(/\\$/, "").trim()),
+    );
+  } else {
+    const d = leanDistribution();
+    sources.push(d.url + " · " + d.sha256);
+    packages.push("Lean " + leanVersion, "Lake " + leanVersion);
+  }
+  const spec = { engine, platform, sources, packages, estimatedBytes: (isPython ? 2 : 8) * 1024 ** 3 };
+  return { ...spec, archive: packages[0], planDigest: digest(canonical(spec)) };
+}
 export function environmentManager() {
   let pending: { projectId: string; directory: string; planDigest: string } | undefined;
   const jobs = new Map<string, { key: string; controller: AbortController }>();
@@ -33,18 +71,32 @@ export function environmentManager() {
     const controller = new AbortController();
     jobs.set(engine, { key, controller });
     const { signal } = controller;
-    const review = async (id: string) => {
-      const diff = await nativeDiff(host, engine, id, signal);
-      return {
-        kind: "diff" as const,
-        id,
-        version: diff.target.version,
-        added: diff.added,
-        removed: diff.removed,
-        reviewDigest: digest(canonical(diff)),
-      };
-    };
     try {
+      if (engine === "python" || engine === "lean4") {
+        const spec = await fixedPlan(engine);
+        signal.throwIfAborted();
+        if (action.kind === "plan") {
+          const { bavail, bsize } = await statfs(host);
+          return { kind: "plan", ...spec, availableBytes: bavail * bsize };
+        }
+        if (action.kind !== "install" || spec.planDigest !== action.planDigest)
+          throw new ServiceError("CONFIG_CONFLICT", "Review the toolchain plan again");
+        checkTrust();
+        if (engine === "python") await installKernel(host, signal);
+        else await installLean(host, signal);
+        return { kind: "activated" };
+      }
+      const review = async (id: string) => {
+        const diff = await nativeDiff(host, engine, id, signal);
+        return {
+          kind: "diff" as const,
+          id,
+          version: diff.target.version,
+          added: diff.added,
+          removed: diff.removed,
+          reviewDigest: digest(canonical(diff)),
+        };
+      };
       const prepare = engine === "r" ? prepareR : prepareJulia;
       switch (action.kind) {
         case "source": {

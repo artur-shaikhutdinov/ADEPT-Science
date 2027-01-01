@@ -104,8 +104,14 @@ test(
     };
     assert.throws(() => startBatch(project, dir, "missing", batch), /ipykernel/);
     const installed = process.env.ADEPT_TEST_IPYKERNEL!;
+    const phases = new Set<string>();
     const wait = async (runId: string) => {
-      while (kernelBusy(project)) await new Promise(r => setTimeout(r, 50));
+      while (kernelBusy(project)) {
+        const progress = notebookRun(project, versionId, runId).progress;
+        if (progress) phases.add(progress.phase);
+        if (progress?.phase === "staging") assert.ok(progress.files > 0);
+        await new Promise(r => setTimeout(r, 50));
+      }
       return notebookRun(project, versionId, runId);
     };
     const env = (await environments(installed)).find(p => p.engine === "python");
@@ -120,6 +126,9 @@ test(
     assert.equal(startBatch(project, installed, "one", batch).runId, first.runId);
     assert.throws(() => startBatch(project, installed, "two", batch), /active/);
     const done = await wait(first.runId);
+    assert.ok(phases.has("staging"));
+    assert.ok(phases.has("executing"));
+    assert.equal(done.progress, undefined);
     assert.equal(done.outcome, "completed");
     assert.match(done.output!, /6\s+\[3\] ok\s+42/);
     assert.equal(done.controls?.[0].widget.variable, "slider");

@@ -542,11 +542,22 @@ try {
     await win.state(s => s.notebookSaved.includes("v1"), "Notebook revision persisted to the opened project");
     await win.run("click", "notebook-expand");
     await win.state(
-      s => s.notebookCentered && s.notebookSaved.includes("v1"),
+      s => s.notebookCentered && s.notebookSaved.includes("v1") && s.notebookTrace.includes("v1"),
       "Notebook follows the active workspace tab",
     );
     if (process.env.ADEPT_E2E_KERNELS) {
       await win.run("click", "notebook-run-toggle");
+      for (const engine of ["python", "lean4"]) {
+        await win.run("select", { id: "notebook-engine", value: engine });
+        await win.state(s => s.notebookEngine === engine, "Selected " + engine);
+        await win.run("click", "environment-manager");
+        await win.run("click", "environment-plan");
+        await win.state(
+          s => s.environmentPackages?.includes(engine === "python" ? "ipykernel==" : "Lake "),
+          "Review pinned " + engine,
+        );
+        await win.run("click", "environment-manager");
+      }
       for (const engine of ["r", "julia"]) {
         await win.run("select", { id: "notebook-engine", value: engine });
         await win.state(s => s.notebookEngine === engine && s.notebookRunnable, "Ready " + engine);
@@ -591,6 +602,13 @@ try {
         );
         assert.ok(!result.notebookFault, result.notebookFault);
         record("notebook-live-" + engine, { text: result.notebookResult });
+        if (engine === "julia") {
+          await win.run("click", "notebook-trace-run-1");
+          await win.state(
+            s => s.notebookResult?.includes("[1] 42") && s.notebookTrace.includes("Julia"),
+            "Review earlier R run from the inspector",
+          );
+        }
       }
     }
     await win.run("click", "desk-chat");

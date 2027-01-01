@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -47,3 +49,27 @@ test("a cancelled environment job is scoped to its initiating project and releas
     items: [],
   });
 });
+
+for (const engine of ["python", "lean4"] as const) {
+  test(engine + " previews pinned dependencies and rejects installation with a stale digest", async t => {
+    const { server } = await dataHost(t);
+    const manage = environmentManager();
+    const command = { engine, operationId: randomUUID(), action: { kind: "plan" as const } };
+    const trust = () => {};
+    const host = server.hostDir;
+    const plan = await manage(host, "project", command, trust);
+    assert.ok(plan.kind === "plan");
+    assert.ok(plan.packages.some(p => p.startsWith(engine === "python" ? "ipykernel==" : "Lake ")));
+    assert.ok(plan.sources.some(s => /[a-f0-9]{64}/.test(s)));
+    assert.ok(!JSON.stringify(plan).includes(host));
+    await assert.rejects(
+      manage(host, "project", { ...command, action: { kind: "install", planDigest: "0".repeat(64) } }, trust),
+      /Review the toolchain/,
+    );
+    assert.deepEqual(
+      await manage(host, "project", command, trust).then(p => p.kind === "plan" && p.planDigest),
+      plan.planDigest,
+    );
+    assert.equal(existsSync(join(host, "toolchains")), false);
+  });
+}

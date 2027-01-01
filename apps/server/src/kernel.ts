@@ -32,7 +32,13 @@ import {
 import type { Project } from "../../../packages/storage/src/index.ts";
 import { history } from "./notebooks.ts";
 
-type Active = { controller: AbortController; runId: string; finished: Promise<void>; detached: boolean };
+type Active = {
+  progress?: NotebookRun["progress"];
+  controller: AbortController;
+  runId: string;
+  finished: Promise<void>;
+  detached: boolean;
+};
 const runs = new WeakMap<Project, Active>();
 type Memory = {
   session: KernelSession;
@@ -176,6 +182,8 @@ export function captureRun(
 export function notebookRun(p: Project, versionId: string, runId: string) {
   const run = notebookRuns(p, versionId).find(r => r.runId === runId);
   if (!run) throw new ServiceError("INVALID_REQUEST", "Notebook execution is unavailable");
+  const job = runs.get(p);
+  if (job?.runId === runId && job.progress) run.progress = job.progress;
   if (run.reportDigest) {
     if (p.objectByteLength(run.reportDigest) > 8388608) throw Error("Notebook report too large");
     const report = JSON.parse(p.bytes(run.reportDigest).toString("utf8"));
@@ -389,6 +397,9 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
       throw new ServiceError("INVALID_REQUEST", "Unknown widget for this kernel");
     sources[0] = parameterSource(parameter);
   }
+  const progress = (value: NotebookRun["progress"]) => {
+    job.progress = value;
+  };
   let execute: (
     signal: AbortSignal,
   ) => ReturnType<typeof runPythonCells> | ReturnType<typeof runLeanCells> | ReturnType<typeof runNativeCells>;
@@ -412,13 +423,25 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
     execute = async signal => {
       const { profile, source, profileDigest, program } = await nativeProfile(hostDir, engine);
       requireProfile(batch, profileDigest);
-      return runNativeCells(hostDir, engine, source, profile, program, sources, signal, false, channel);
+      return runNativeCells(
+        hostDir,
+        engine,
+        source,
+        profile,
+        program,
+        sources,
+        signal,
+        false,
+        channel,
+        undefined,
+        progress,
+      );
     };
   } else
     try {
       const runtime = kernelProfile(hostDir);
       requireProfile(batch, pythonPin(runtime));
-      execute = signal => runPythonCells(hostDir, runtime, sources, signal, channel);
+      execute = signal => runPythonCells(hostDir, runtime, sources, signal, channel, progress);
     } catch (e) {
       if (e instanceof ServiceError) throw e;
       throw new ServiceError("INVALID_REQUEST", "Missing or invalid ipykernel environment");

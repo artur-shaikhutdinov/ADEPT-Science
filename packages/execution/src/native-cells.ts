@@ -1,3 +1,4 @@
+import type { KernelProgress } from "../../contracts/src/notebook.ts";
 import type { LiveKernel } from "./live-kernel.ts";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -114,7 +115,8 @@ export async function nativeEnvironment(host: string, engine: Engine): Promise<N
 }
 
 // Hash the actual staged bytes in deterministic order. No junctions or user-provided entry points.
-async function stage(from: string, to?: string, signal?: AbortSignal) {
+async function stage(from: string, to?: string, signal?: AbortSignal, progress?: (p: KernelProgress) => void) {
+  let files = 0;
   const sum = createHash("sha256");
   async function walk(relative: string) {
     const entries = await fs.readdir(path.join(from, relative), { withFileTypes: true });
@@ -129,6 +131,7 @@ async function stage(from: string, to?: string, signal?: AbortSignal) {
       } else if (e.isFile()) {
         if (to) await fs.copyFile(path.join(from, name), out, fs.constants.COPYFILE_EXCL);
         sum.update(JSON.stringify([name, await fileDigest(out, signal)]));
+        progress?.({ phase: "staging", files: ++files });
       } else if (!windows && e.isSymbolicLink()) {
         const link = await fs.readlink(path.join(from, name));
         const dest = path.resolve(path.dirname(path.join(from, name)), link);
@@ -153,6 +156,7 @@ export async function runNativeCells(
   diagnoseControl = false,
   live?: LiveKernel,
   collectBuild?: (tmp: string) => Promise<void>,
+  progress?: (p: KernelProgress) => void,
 ) {
   signal?.throwIfAborted();
 
@@ -169,7 +173,7 @@ export async function runNativeCells(
   try {
     const [attemptIn, attemptOut, attemptTmp] = ["in", "out", "tmp"].map(n => path.join(dir, n));
     for (const d of [attemptIn, attemptOut, attemptTmp]) await fs.mkdir(d);
-    const environmentDigest = await stage(source, attemptIn, signal);
+    const environmentDigest = await stage(source, attemptIn, signal, progress);
     if (environmentDigest !== profile.environmentDigest) throw new KernelFault("kernelProfile", "Environment changed");
     const jl = engine === "julia",
       entrypointLogical = jl ? "ijulia.jl" : "irkernel.R";
@@ -246,6 +250,7 @@ export async function runNativeCells(
     }
     signal?.throwIfAborted();
     await live?.attach(attemptIn);
+    progress?.({ phase: "executing" });
     const result = await executeSandboxedOnce(spec, grant, signal, live?.chunk);
     if (diagnoseControl && result.exitCode !== 0 && process.env.GITHUB_ACTIONS === "true") {
       const detail = result.stderr.toString("utf8").replaceAll(dir, "<stage>").replaceAll(host, "<host>").slice(-1600);
@@ -265,6 +270,7 @@ export async function runNativeCells(
       version: profile.version,
     };
   } finally {
+    progress?.({ phase: "cleaning" });
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 }

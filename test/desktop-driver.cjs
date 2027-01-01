@@ -436,6 +436,7 @@ function controls(action, payload) {
     notebookRunnable: byId("notebook-run-all")?.matches(":enabled"),
     notebookResult: byId("notebook-result")?.textContent,
     notebookFault: byId("notebook-fault")?.textContent,
+    notebookTrace: byId("notebook-trace-panel")?.textContent ?? "",
     notebookCentered: !!byId("notebook-center")?.contains(byId("notebook-inspection")),
     notebookSaved: byId("notebook-history")?.selectedOptions[0]?.textContent ?? "",
     notebookEmpty: byId("notebook-empty")?.textContent ?? "",

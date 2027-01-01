@@ -1244,7 +1244,10 @@ export function RightInspector(props: Props) {
           {desk &&
             desk.pid === summaryProjectId &&
             (desk.current?.left.kind === "notebook" ? (
-              <button onClick={() => desk.chat()}>← {t("stand.Backtochat")}</button>
+              <>
+                <button onClick={() => desk.chat()}>← {t("stand.Backtochat")}</button>
+                <div ref={desk.traceSlot} data-testid="notebook-trace-panel" className="notebook-trace-panel" />
+              </>
             ) : (
               <>
                 <button
