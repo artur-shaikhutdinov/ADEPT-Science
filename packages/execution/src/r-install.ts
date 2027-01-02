@@ -99,9 +99,38 @@ export function rPlan(platform: string, raw: unknown, lock?: Lock) {
   return { ...plan, planDigest: digest(canonical(plan)) };
 }
 
-// Trusted local commands only. Resolve once, then install exactly the reviewed archive URLs
-// and digests. Never read a project's .condarc, run link scripts or activate a shell.
-export async function prepareR(host: string, approved?: string, signal?: AbortSignal, lock?: Lock) {
+export function rResolvePlan(platform: string, lock?: Lock) {
+  if (lock) lock = lockSchema.parse(lock);
+  const config = targets[platform];
+  if (!config) throw Error("Unsupported R platform");
+  const [subdir, managerDigest] = config;
+  const suffix = subdir + (platform.startsWith("win32-") ? ".exe" : "");
+  const managerUrl =
+    "https://github.com/mamba-org/micromamba-releases/releases/download/" + release + "/micromamba-" + suffix;
+  const channel = "https://conda.anaconda.org/conda-forge";
+  const requested = [...new Set([...specs, ...(lock?.pins.map(condaPin) ?? [])])];
+  const spec = {
+    platform,
+    release,
+    managerUrl,
+    managerDigest,
+    channel,
+    specs: requested,
+    ...(lock ? { lock } : {}),
+  };
+  return { ...spec, planDigest: digest(canonical(spec)) };
+}
+
+// Trusted local commands only. Require explicit consent before downloading micromamba
+// or querying conda-forge. Resolve once, verify every archive SHA-256 before extraction,
+// and install offline. Never read a project's .condarc, run link scripts or activate a shell.
+export async function prepareR(
+  host: string,
+  approved?: string,
+  signal?: AbortSignal,
+  lock?: Lock,
+  resolveConsent?: string,
+) {
   if (lock) {
     lock = lockSchema.parse(lock);
     if (approved) throw Error("Install uses the reviewed plan only");
@@ -109,6 +138,11 @@ export async function prepareR(host: string, approved?: string, signal?: AbortSi
   const platform = process.platform + "-" + process.arch;
   const config = targets[platform];
   if (!config) throw Error("Unsupported R platform");
+  if (approved === undefined) {
+    const resolvePlan = rResolvePlan(platform, lock);
+    if (resolveConsent === undefined) return { ...resolvePlan, resolveOnly: true as const };
+    if (resolveConsent !== resolvePlan.planDigest) throw Error("Changed R resolution plan");
+  }
   const [subdir, sha] = config;
   const suffix = subdir + (process.platform === "win32" ? ".exe" : "");
   const base = path.join(host, "toolchains", "managers");
@@ -168,11 +202,20 @@ export async function prepareR(host: string, approved?: string, signal?: AbortSi
       "--json",
     ];
     if (plan) {
+      // Pre-download and verify every archive SHA-256 and byte length before micromamba extracts anything.
+      for (const pkg of plan.packages) {
+        signal?.throwIfAborted();
+        const archive = path.join(stage, "root", "pkgs", "https", pkg.url.slice("https://".length));
+        await fs.mkdir(path.dirname(archive), { recursive: true, mode: 0o700 });
+        await download(pkg.url, archive, pkg.sha256, signal);
+        const st = await fs.lstat(archive);
+        if (!st.isFile() || st.size !== pkg.size) throw Error("R archive size mismatch: " + pkg.name);
+      }
       const file = path.join(stage, "explicit.txt");
       await fs.writeFile(file, "@EXPLICIT\n" + plan.packages.map(p => p.url + "#" + p.sha256).join("\n") + "\n", {
         flag: "wx",
       });
-      args.push("--file", file);
+      args.push("--offline", "--file", file);
     } else
       args.push(
         "--dry-run",

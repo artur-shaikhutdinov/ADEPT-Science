@@ -168,11 +168,15 @@ export function proposeNotebook(p: Project, versionId: string, runId: string, re
 }
 
 export async function verifyNotebook(p: Project, host: string, attemptId: string, id: string) {
+  p.assertHealthy();
   const prior = p.events.find(e => e.requestId === id);
   if (prior) {
     if (prior.type !== "ReproducibilityVerified" || prior.data.attemptId !== attemptId)
       throw new ServiceError("REQUEST_ID_REUSED", "Different verification");
-    return reproducibilityVerificationSchema.parse(prior.data);
+    const parsed = reproducibilityVerificationSchema.parse(prior.data);
+    if (!parsed.passed)
+      throw new ServiceError("REPRODUCIBILITY_FAILED", parsed.details ?? "Notebook reproducibility failed", parsed);
+    return parsed;
   }
   const m = p.results.get(attemptId);
   const v = m?.metadata?.versionId,
@@ -196,21 +200,58 @@ export async function verifyNotebook(p: Project, host: string, attemptId: string
     engine: reference.environment.engine,
   });
   await waitForBatch(p, replay.runId);
+  const replayRun = notebookRun(p, v, replay.runId);
+  if (replayRun.outcome !== "completed" || !replayRun.reportDigest) {
+    const details =
+      "Clean replay " +
+      replay.runId +
+      " did not complete (" +
+      replayRun.outcome +
+      (replayRun.fault ? ": " + replayRun.fault : "") +
+      ")";
+    const record = {
+      verificationId: id,
+      attemptId,
+      criterion: "bitwise" as const,
+      passed: false,
+      environmentMatched: replayRun.profileDigest === reference.run.profileDigest,
+      runsRequested: 1,
+      runsExecuted: 1,
+      runsValid: 0,
+      runsFailed: 1,
+      verifiedAt: new Date().toISOString(),
+      details,
+    };
+    p.recordReproducibilityVerification(id, record);
+    throw new ServiceError("REPRODUCIBILITY_FAILED", details, record);
+  }
   const result = evidence(p, v, replay.runId);
   const environmentMatched = canonical(reference.environment) === canonical(result.environment);
+  const passed =
+    environmentMatched &&
+    result.comparison.snapshotCheck === "sameOutputs" &&
+    canonical(reference.output) === canonical(result.output);
+  const details = passed
+    ? "Clean replay " + replay.runId
+    : "Clean replay " +
+      replay.runId +
+      " failed reproducibility (" +
+      (!environmentMatched ? "environment mismatch" : result.comparison.snapshotCheck) +
+      ")";
   const record = {
     verificationId: id,
     attemptId,
     criterion: "bitwise" as const,
-    passed:
-      environmentMatched &&
-      result.comparison.snapshotCheck === "sameOutputs" &&
-      canonical(reference.output) === canonical(result.output),
+    passed,
     environmentMatched,
+    runsRequested: 1,
     runsExecuted: 1,
+    runsValid: passed ? 1 : 0,
+    runsFailed: passed ? 0 : 1,
     verifiedAt: new Date().toISOString(),
-    details: "Clean replay " + replay.runId,
+    details,
   };
   p.recordReproducibilityVerification(id, record);
+  if (!record.passed) throw new ServiceError("REPRODUCIBILITY_FAILED", details, record);
   return record;
 }

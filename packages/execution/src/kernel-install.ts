@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
@@ -76,9 +77,12 @@ export async function installKernel(hostDir: string, signal?: AbortSignal) {
     });
   }
   if (fs.existsSync(dest)) {
-    const pin = kernelProfile(hostDir);
-    if (pin.lockDigest !== lockDigest) throw Error("Installed kernel lock changed");
-    return check(dest, pin);
+    try {
+      const pin = kernelProfile(hostDir);
+      if (pin.lockDigest === lockDigest) return await check(dest, pin);
+    } catch {
+      // Corrupted or incomplete installation: stage a clean replacement and swap atomically below.
+    }
   }
   const stage = fs.mkdtempSync(path.join(root, "install-kernel-"));
   try {
@@ -90,9 +94,25 @@ export async function installKernel(hostDir: string, signal?: AbortSignal) {
     const profile = path.join(stage, "profile");
     fs.mkdirSync(profile);
     const deps = path.join(profile, "packages");
-    const env: NodeJS.ProcessEnv = {};
-    for (const key of ["SystemRoot", "USERPROFILE", "HOME", "TEMP", "TMP", "TMPDIR", "PATH", "LANG", "LOCALAPPDATA"])
-      if (process.env[key]) env[key] = process.env[key];
+    const uvHome = path.join(stage, "home");
+    const uvTmp = path.join(stage, "tmp");
+    fs.mkdirSync(uvHome, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(uvTmp, { recursive: true, mode: 0o700 });
+    const env: NodeJS.ProcessEnv = {
+      HOME: uvHome,
+      USERPROFILE: uvHome,
+      LOCALAPPDATA: uvHome,
+      APPDATA: uvHome,
+      XDG_CACHE_HOME: uvTmp,
+      XDG_DATA_HOME: uvHome,
+      TMPDIR: uvTmp,
+      TMP: uvTmp,
+      TEMP: uvTmp,
+      PATH:
+        process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:/Windows", "System32") : "/usr/bin:/bin",
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR } : {}),
+      ...(process.env.LANG ? { LANG: process.env.LANG } : {}),
+    };
     const install = path.join(stage, "runtimes");
     await promisify(execFile)(
       exe,
@@ -107,7 +127,7 @@ export async function installKernel(hostDir: string, signal?: AbortSignal) {
         "--no-bin",
         ...(process.platform === "win32" ? ["--no-registry"] : []),
       ],
-      { cwd: stage, env, signal, timeout: 600000, windowsHide: true },
+      { cwd: stage, env, signal, timeout: 600000, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
     );
     const selected = fs
       .readdirSync(install, { withFileTypes: true })
@@ -134,12 +154,24 @@ export async function installKernel(hostDir: string, signal?: AbortSignal) {
         "-r",
         lock,
       ],
-      { cwd: stage, env, timeout: 600000, signal, windowsHide: true },
+      { cwd: stage, env, timeout: 600000, maxBuffer: 16 * 1024 * 1024, signal, windowsHide: true },
     );
     const pin = await check(profile);
     signal?.throwIfAborted();
     fs.writeFileSync(path.join(profile, "profile.json"), JSON.stringify(pin), { flag: "wx" });
-    fs.renameSync(profile, dest);
+    if (fs.existsSync(dest)) {
+      const backup = dest + ".broken-" + randomUUID();
+      fs.renameSync(dest, backup);
+      try {
+        fs.renameSync(profile, dest);
+      } catch (err) {
+        fs.renameSync(backup, dest);
+        throw err;
+      }
+      await fs.promises.rm(backup, { recursive: true, force: true, maxRetries: 4 });
+    } else {
+      fs.renameSync(profile, dest);
+    }
     return pin;
   } finally {
     await fs.promises.rm(stage, { recursive: true, force: true, maxRetries: 4 });

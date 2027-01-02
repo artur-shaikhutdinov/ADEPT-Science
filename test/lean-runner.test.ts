@@ -3,7 +3,26 @@ import { test } from "node:test";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
-import { runLeanCells, checkLeanFile, parseLeanAudit } from "../packages/execution/src/lean.ts";
+import { runLeanCells, checkLeanFile, parseLeanAudit, parseLeanOleanAudit } from "../packages/execution/src/lean.ts";
+
+test("Lean olean audit requires exact nonce, theorem kind, and approved axioms", () => {
+  const nonce = "0123456789abcdef0123456789abcdef";
+  const ok = `ADEPT_LEAN_AUDIT_${nonce}=${JSON.stringify({ isTheorem: true, theorem: "target", axioms: ["propext"] })}`;
+  assert.deepEqual(parseLeanOleanAudit(ok, "target", nonce)?.unapprovedAxioms, []);
+  const badAx = `ADEPT_LEAN_AUDIT_${nonce}=${JSON.stringify({ isTheorem: true, theorem: "target", axioms: ["sorryAx"] })}`;
+  assert.deepEqual(parseLeanOleanAudit(badAx, "target", nonce)?.unapprovedAxioms, ["sorryAx"]);
+  const native = `ADEPT_LEAN_AUDIT_${nonce}=${JSON.stringify({ isTheorem: true, theorem: "target", axioms: ["Lean.ofReduceBool"] })}`;
+  assert.equal(parseLeanOleanAudit(native, "target", nonce)?.usesNativeDecide, true);
+  assert.equal(parseLeanOleanAudit(ok, "target", "f".repeat(32)), null);
+  assert.equal(
+    parseLeanOleanAudit(
+      `ADEPT_LEAN_AUDIT_${nonce}=${JSON.stringify({ isTheorem: false, theorem: "target", axioms: [] })}`,
+      "target",
+      nonce,
+    ),
+    null,
+  );
+});
 
 test("Lean audit requires exact declaration, unique compiler reports and positions", () => {
   const message = (data: string, line: number) =>
@@ -94,7 +113,14 @@ test(
       const native = await run("theorem target : 1 = 1 := by native_decide");
       assert.equal(native.audit?.usesNativeDecide, true);
       assert.equal(native.status, "blocked");
-      assert.equal((await run("#check True\n" + good)).status, "unchecked");
+      assert.equal((await run("#check True\n" + good)).status, "verified");
+      const realistic = await run("\uFEFF-- comment\ntheorem target (n : Nat) : n + 0 = n := by\n  simp");
+      assert.equal(realistic.status, "verified", JSON.stringify(realistic));
+      const nonTheorem = await run("def target : True := True.intro");
+      assert.equal(nonTheorem.status, "blocked");
+      const spoofed = await run("theorem target : False := by sorry");
+      assert.equal(spoofed.status, "blocked");
+      assert.deepEqual(spoofed.audit?.unapprovedAxioms, ["sorryAx"]);
       const slow = "#eval IO.sleep 10000\n" + good;
       await assert.rejects(run(slow, AbortSignal.timeout(250)), { name: "TimeoutError" });
       assert.match((await run(slow, undefined, 1000)).error ?? "", /Timed out/);

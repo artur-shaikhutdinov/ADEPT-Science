@@ -80,6 +80,15 @@ async function prepare(ctx: WorktreeContext, id: string, dir: string) {
   if (step !== "merge") {
     if (inputs.length === 0) conflict("No changes to commit");
     await git(scratch, ["read-tree", parent]);
+    const parentModes = new Map<string, string>();
+    if (process.platform === "win32") {
+      const stagedEntries = await git(scratch, ["ls-files", "--stage", "-z"]);
+      for (const row of stagedEntries.split("\0")) {
+        if (!row) continue;
+        const m = /^(\d{6}) [0-9a-f]+ \d\t(.+)$/.exec(row);
+        if (m) parentModes.set(m[2], m[1]);
+      }
+    }
     for (const [index, input] of inputs.entries()) {
       if (!input.digest) {
         await git(scratch, ["update-index", "--force-remove", "--", input.path]);
@@ -94,14 +103,13 @@ async function prepare(ctx: WorktreeContext, id: string, dir: string) {
       }
       if ((await hash(file)) !== input.digest) conflict("Source changed");
       const blob = oid(await git(scratch, ["hash-object", "-w", "--path=" + input.path, "--", file]));
-      await git(scratch, [
-        "update-index",
-        "--add",
-        "--cacheinfo",
-        input.executable ? "100755" : "100644",
-        blob,
-        input.path,
-      ]);
+      const mode =
+        process.platform === "win32" && parentModes.get(input.path) === "100755"
+          ? "100755"
+          : input.executable
+            ? "100755"
+            : "100644";
+      await git(scratch, ["update-index", "--add", "--cacheinfo", mode, blob, input.path]);
     }
     target = oid(await git(scratch, ["write-tree"]));
   } else {
@@ -184,9 +192,34 @@ async function integrate(
     const before = await publish(ctx.project, index);
     await copyFile(index, scratch);
     if ((await hash(scratch)) !== before) conflict("Index changed during merge");
-    const affected = new Set([...initial.changes, ...files].map(f => f.path));
-    for (const name of affected) {
-      await git(staged, ["restore", "--staged", "--source=" + plan.target, "--", ":(literal)" + name]);
+    const affected = [...new Set([...initial.changes, ...files].map(f => f.path))].sort();
+    if (affected.length) {
+      const present = new Map<string, { mode: string; oid: string }>();
+      for (let offset = 0; offset < affected.length; offset += 100) {
+        const chunk = affected.slice(offset, offset + 100);
+        const treeOut = await git(staged, [
+          "ls-tree",
+          "-r",
+          "-z",
+          plan.target,
+          "--",
+          ...chunk.map(n => ":(literal)" + n),
+        ]);
+        for (const row of treeOut.split("\0")) {
+          if (!row) continue;
+          const m = /^(\d{6}) blob ([0-9a-f]{40}|[0-9a-f]{64})\t(.+)$/.exec(row);
+          if (!m) conflict("Unexpected Git tree entry");
+          present.set(m[3], { mode: m[1], oid: m[2] });
+        }
+      }
+      for (const name of affected) {
+        const entry = present.get(name);
+        if (entry) {
+          await git(staged, ["update-index", "--add", "--cacheinfo", entry.mode, entry.oid, name]);
+        } else {
+          await git(staged, ["update-index", "--force-remove", "--", name]);
+        }
+      }
     }
     const after = await publish(ctx.project, scratch);
     const unchanged = async () => {

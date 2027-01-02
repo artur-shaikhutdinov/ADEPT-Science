@@ -223,8 +223,10 @@ async function runCommand(cmd: string, args: string[]) {
   if (cmd === "environment" && (args[1] === "r" || args[1] === "julia")) {
     const sourceBuild = args[1] === "r" && args[0] === "source" && (args.length === 3 || args.length === 4);
     const lockPlan = args[0] === "plan" && args[1] === "r" && args.length === 3;
+    const resolveR = args[0] === "resolve" && args[1] === "r" && (args.length === 3 || args.length === 4);
     if (
       lockPlan ||
+      resolveR ||
       sourceBuild ||
       (args[0] === "plan" && args.length === 2) ||
       (args[0] === "install" && args.length === 3)
@@ -236,6 +238,14 @@ async function runCommand(cmd: string, args: string[]) {
       process.once("SIGTERM", cancel);
       try {
         if (lockPlan) return await prepareR(resolveHostDir(), undefined, controller.signal, await readRLock(args[2]));
+        if (resolveR)
+          return await prepareR(
+            resolveHostDir(),
+            undefined,
+            controller.signal,
+            args[3] ? await readRLock(args[3]) : undefined,
+            args[2],
+          );
         if (sourceBuild) return await prepareRSource(resolveHostDir(), args[2], args[3], controller.signal);
         return await prepare(resolveHostDir(), args[2], controller.signal);
       } finally {

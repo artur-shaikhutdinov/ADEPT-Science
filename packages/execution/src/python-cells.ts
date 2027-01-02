@@ -1,6 +1,6 @@
 import type { KernelProgress } from "../../contracts/src/notebook.ts";
 import type { LiveKernel } from "./live-kernel.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -11,105 +11,116 @@ import { executeSandboxedOnce, sandboxedRunError } from "./sandbox-runner.ts";
 // A new kernel per explicitly selected batch. The client runs inside the same isolation
 // boundary. Its messages are untrusted data, never evidence of a scientific check.
 const bridge = String.raw`
-import asyncio, json, os, sys
+import asyncio, json, math, os, sys
 from pathlib import Path
-base=Path(__file__).parent
-scratch=os.environ.get("TMPDIR",os.environ.get("TEMP",os.getcwd()))
-os.environ.update(IPYTHONDIR=scratch,JUPYTER_RUNTIME_DIR=scratch,HOME=scratch,USERPROFILE=scratch)
-import zmq
-from jupyter_core.utils import ensure_event_loop
-from ipykernel.inprocess.manager import InProcessKernelManager
-cells=json.loads((base/"cells.json").read_text(encoding="utf8"))
-manager=InProcessKernelManager()
-manager.start_kernel()
-# InProcessKernel redirects sys streams after setting the shell parent.
-# Set the actual OutStreams explicitly so orphaned or late messages stay excluded.
-kernel=manager.kernel
-parent_handler=kernel.set_parent
-def set_parent(ident,parent,channel="shell"):
-    parent_handler(ident,parent,channel)
-    if channel=="shell":
-        kernel.stdout.set_parent(parent)
-        kernel.stderr.set_parent(parent)
-kernel.set_parent=set_parent
-client=manager.client()
-client.start_channels()
-results=[]
-displays={}
-seen_controls={}
-try:
-    for source in cells:
-        msg=client.execute(source,allow_stdin=False)
-        reply=client.get_shell_msg(timeout=10)
-        if reply["parent_header"].get("msg_id")!=msg:
-            raise RuntimeError("unexpected shell reply")
-        outputs=[]
-        clear=False
-        while True:
-            event=client.get_iopub_msg(timeout=10)
-            if event["parent_header"].get("msg_id")!=msg:
+def _adept_json_safe(obj):
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _adept_json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_adept_json_safe(v) for v in obj]
+    return obj
+def _adept_main():
+    _nonce=os.environ.pop("ADEPT_FRAME_NONCE","")
+    base=Path(__file__).parent
+    scratch=os.environ.get("TMPDIR",os.environ.get("TEMP",os.getcwd()))
+    os.environ.update(IPYTHONDIR=scratch,JUPYTER_RUNTIME_DIR=scratch,HOME=scratch,USERPROFILE=scratch)
+    import zmq
+    from jupyter_core.utils import ensure_event_loop
+    from ipykernel.inprocess.manager import InProcessKernelManager
+    cells=json.loads((base/"cells.json").read_text(encoding="utf8"))
+    manager=InProcessKernelManager()
+    manager.start_kernel()
+    # InProcessKernel redirects sys streams after setting the shell parent.
+    # Set the actual OutStreams explicitly so orphaned or late messages stay excluded.
+    kernel=manager.kernel
+    parent_handler=kernel.set_parent
+    def set_parent(ident,parent,channel="shell"):
+        parent_handler(ident,parent,channel)
+        if channel=="shell":
+            kernel.stdout.set_parent(parent)
+            kernel.stderr.set_parent(parent)
+    kernel.set_parent=set_parent
+    client=manager.client()
+    client.start_channels()
+    results=[]
+    displays={}
+    seen_controls={}
+    try:
+        for source in cells:
+            msg=client.execute(source,allow_stdin=False)
+            reply=client.get_shell_msg(timeout=10)
+            if reply["parent_header"].get("msg_id")!=msg:
+                raise RuntimeError("unexpected shell reply")
+            outputs=[]
+            clear=False
+            while True:
+                event=client.get_iopub_msg(timeout=10)
+                if event["parent_header"].get("msg_id")!=msg:
+                    continue
+                kind=event["msg_type"]
+                data=event["content"]
+                if kind=="status" and data["execution_state"]=="idle":
+                    break
+                if kind=="clear_output":
+                    clear=data.get("wait",False)
+                    if not clear:
+                        outputs.clear()
+                if kind in ("display_data","update_display_data","execute_result"):
+                    display_id=data.get("transient",{}).get("display_id")
+                    if display_id:
+                        for previous in displays.get(display_id,[]):
+                            previous["data"]=data["data"]
+                            previous["metadata"]=data["metadata"]
+                if kind in ("stream","display_data","execute_result","error"):
+                    if clear:
+                        outputs.clear()
+                        clear=False
+                    outputs.append({"output_type":kind,**data})
+                    if kind in ("display_data","execute_result") and display_id:
+                        displays.setdefault(display_id,[]).append(outputs[-1])
+            controls=[]
+            if "ipywidgets" in sys.modules:
+                import ipywidgets as widgets
+                for name, obj in list(kernel.shell.user_ns.items()):
+                    if len(seen_controls)>=64: break
+                    if not (name.isascii() and name.isidentifier() and not name.startswith("_") and len(name)<=64): continue
+                    if type(obj) not in (widgets.IntSlider,widgets.FloatSlider,widgets.Checkbox) or id(obj) in seen_controls: continue
+                    props=dict(variable=name,kind=type(obj).__name__,description=obj.description[:128],value=obj.value)
+                    if type(obj) is not widgets.Checkbox:
+                        props.update(min=obj.min,max=obj.max,step=obj.step or 1)
+                    seen_controls[id(obj)]=props
+                    controls.append(props)
+            results.append({"message":msg,"status":reply["content"]["status"],"outputs":outputs,"controls":controls})
+            if (base/"live").is_file():
+                import time
+                print("\nADEPT_CELL_"+_nonce+"="+str(len(results))+":"+json.dumps(_adept_json_safe(results[-1]),allow_nan=False),file=sys.__stdout__,flush=True)
+                nxt=base/("live-"+str(len(results)+1)+".json")
+                while not nxt.is_file():
+                    time.sleep(.05)
+                cells.append(json.loads(nxt.read_text(encoding="utf8")))
+                seen_controls.clear()
                 continue
-            kind=event["msg_type"]
-            data=event["content"]
-            if kind=="status" and data["execution_state"]=="idle":
+            if results[-1]["status"]!="ok":
                 break
-            if kind=="clear_output":
-                clear=data.get("wait",False)
-                if not clear:
-                    outputs.clear()
-            if kind in ("display_data","update_display_data","execute_result"):
-                display_id=data.get("transient",{}).get("display_id")
-                if display_id:
-                    for previous in displays.get(display_id,[]):
-                        previous["data"]=data["data"]
-                        previous["metadata"]=data["metadata"]
-            if kind in ("stream","display_data","execute_result","error"):
-                if clear:
-                    outputs.clear()
-                    clear=False
-                outputs.append({"output_type":kind,**data})
-                if kind in ("display_data","execute_result") and display_id:
-                    displays.setdefault(display_id,[]).append(outputs[-1])
-        controls=[]
-        if "ipywidgets" in sys.modules:
-            import ipywidgets as widgets
-            for name, obj in list(kernel.shell.user_ns.items()):
-                if len(seen_controls)>=64: break
-                if not (name.isascii() and name.isidentifier() and not name.startswith("_") and len(name)<=64): continue
-                if type(obj) not in (widgets.IntSlider,widgets.FloatSlider,widgets.Checkbox) or id(obj) in seen_controls: continue
-                props=dict(variable=name,kind=type(obj).__name__,description=obj.description[:128],value=obj.value)
-                if type(obj) is not widgets.Checkbox:
-                    props.update(min=obj.min,max=obj.max,step=obj.step or 1)
-                seen_controls[id(obj)]=props
-                controls.append(props)
-        results.append({"message":msg,"status":reply["content"]["status"],"outputs":outputs,"controls":controls})
-        if (base/"live").is_file():
-            import time
-            print("\nADEPT_CELL="+str(len(results))+":"+json.dumps(results[-1]),file=sys.__stdout__,flush=True)
-            nxt=base/("live-"+str(len(results)+1)+".json")
-            while not nxt.is_file():
-                time.sleep(.05)
-            cells.append(json.loads(nxt.read_text(encoding="utf8")))
-            seen_controls.clear()
-            continue
-        if results[-1]["status"]!="ok":
-            break
-finally:
-    client.stop_channels()
-    thread=manager.kernel.iopub_thread
-    async def drain():
-        tasks=[t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks,return_exceptions=True)
-    asyncio.run_coroutine_threadsafe(drain(),thread.io_loop.asyncio_loop).result(timeout=3)
-    manager.shutdown_kernel()
-    loop=ensure_event_loop()
-    loop.run_until_complete(loop.shutdown_asyncgens())
-    loop.run_until_complete(loop.shutdown_default_executor())
-    loop.close()
-    zmq.Context.instance().destroy(linger=0)
-print(json.dumps(results,allow_nan=False))
+    finally:
+        client.stop_channels()
+        thread=manager.kernel.iopub_thread
+        async def drain():
+            tasks=[t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+        asyncio.run_coroutine_threadsafe(drain(),thread.io_loop.asyncio_loop).result(timeout=3)
+        manager.shutdown_kernel()
+        loop=ensure_event_loop()
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.run_until_complete(loop.shutdown_default_executor())
+        loop.close()
+        zmq.Context.instance().destroy(linger=0)
+    print("\nADEPT_ROWS_"+_nonce+"="+json.dumps(_adept_json_safe(results),allow_nan=False),file=sys.__stdout__,flush=True)
+_adept_main()
 `;
 const output = z.discriminatedUnion("output_type", [
   z.object({ output_type: z.literal("stream"), name: z.enum(["stdout", "stderr"]), text: z.string() }),
@@ -219,6 +230,7 @@ export async function runPythonCells(
       maxMemoryMiB: 1024,
       maxOutputBytes: 4194304,
     });
+    const frameNonce = randomBytes(16).toString("hex");
     const spec = prepareKernelSandbox(
       {
         entrypointLogical,
@@ -228,7 +240,7 @@ export async function runPythonCells(
         attemptTmp,
         grant,
         scriptArgs: [],
-        extraEnv: { PYDEVD_DISABLE_FILE_VALIDATION: "1" },
+        extraEnv: { PYDEVD_DISABLE_FILE_VALIDATION: "1", ADEPT_FRAME_NONCE: frameNonce },
       },
       runtime.exe,
       runtime.python,
@@ -238,10 +250,28 @@ export async function runPythonCells(
       digest(await fs.readFile(runtime.exe)) !== runtime.executableDigest
     )
       throw new KernelFault("kernelProfile", "Kernel environment changed");
-    await live?.attach(attemptIn);
+    await live?.attach(attemptIn, frameNonce);
     progress?.({ phase: "executing" });
-    const result = await executeSandboxedOnce(spec, grant, signal, live?.chunk);
-    const rows = checkedRows(result, result.stdout.toString("utf8"), sources);
+    const result = await executeSandboxedOnce(
+      spec,
+      grant,
+      signal,
+      live?.chunk,
+      live
+        ? {
+            liveMode: true,
+            onResetTimer: reset => {
+              live.onActivity = reset;
+            },
+          }
+        : undefined,
+    );
+    const framePrefix = "ADEPT_ROWS_" + frameNonce + "=";
+    const frameLine = result.stdout
+      .toString("utf8")
+      .split(/\r?\n/)
+      .findLast(l => l.startsWith(framePrefix));
+    const rows = checkedRows(result, frameLine ? frameLine.slice(framePrefix.length) : "", sources);
     return {
       rows,
       environmentDigest,

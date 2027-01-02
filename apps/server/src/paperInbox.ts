@@ -12,6 +12,8 @@ const relevant = new Set([
   "TargetChanged",
   "BindingTargetChanged",
   "VerificationRecorded",
+  "ReproducibilityVerified",
+  "LeanFileChecked",
   "AdversarialReviewRecorded",
   "ObjectionDecided",
   "EpistemicNodeRecorded",

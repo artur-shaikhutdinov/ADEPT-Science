@@ -35,51 +35,53 @@ function calculate(kernel, shell, outputs, code)
     end
     return (;message=id,status=reply.content["status"],outputs=result)
 end
-sources = IJulia.JSONX.parse(read(joinpath(@__DIR__,"cells.json"),String))
-values_seen = IJulia.Kernel(profile; capture_stdout=false,capture_stderr=false,capture_stdin=false) do kernel
-    shell = MQ.Socket(kernel.zmq_context[], MQ.DEALER)
-    outputs = MQ.Socket(kernel.zmq_context[], MQ.SUB)
-    try
-        for (port,s) in enumerate((shell,outputs))
-            kernel.socket_locks[s]=ReentrantLock()
-            s===outputs && MQ.subscribe(s,"")
-            MQ.connect(s,"inproc://$session:$port")
-        end
-        rows = Any[]
-        for source in sources
-            # Windows named pipes for IJulia's async stdio tasks cannot be opened in AppContainer.
-            row = mktemp() do _, out
-                mktemp() do _, err
-                    reply = redirect_stdio(stdout=out,stderr=err) do
-                        calculate(kernel,shell,outputs,source)
+let _adept_nonce = pop!(ENV, "ADEPT_FRAME_NONCE", "")
+    sources = IJulia.JSONX.parse(read(joinpath(@__DIR__,"cells.json"),String))
+    values_seen = IJulia.Kernel(profile; capture_stdout=false,capture_stderr=false,capture_stdin=false) do kernel
+        shell = MQ.Socket(kernel.zmq_context[], MQ.DEALER)
+        outputs = MQ.Socket(kernel.zmq_context[], MQ.SUB)
+        try
+            for (port,s) in enumerate((shell,outputs))
+                kernel.socket_locks[s]=ReentrantLock()
+                s===outputs && MQ.subscribe(s,"")
+                MQ.connect(s,"inproc://$session:$port")
+            end
+            rows = Any[]
+            for source in sources
+                # Windows named pipes for IJulia's async stdio tasks cannot be opened in AppContainer.
+                row = mktemp() do _, out
+                    mktemp() do _, err
+                        reply = redirect_stdio(stdout=out,stderr=err) do
+                            calculate(kernel,shell,outputs,source)
+                        end
+                        for (name, stream) in (("stderr",err),("stdout",out))
+                            flush(stream)
+                            seekstart(stream)
+                            text = String(read(stream,4194305))
+                            sizeof(text) <= 4194304 || error("Output limit exceeded")
+                            isempty(text) || pushfirst!(reply.outputs,Dict("output_type"=>"stream","name"=>name,"text"=>text))
+                        end
+                        reply
                     end
-                    for (name, stream) in (("stderr",err),("stdout",out))
-                        flush(stream)
-                        seekstart(stream)
-                        text = String(read(stream,4194305))
-                        sizeof(text) <= 4194304 || error("Output limit exceeded")
-                        isempty(text) || pushfirst!(reply.outputs,Dict("output_type"=>"stream","name"=>name,"text"=>text))
+                end
+                push!(rows,row)
+                if isfile(joinpath(@__DIR__,"live"))
+                    println("\nADEPT_CELL_",_adept_nonce,"=",length(rows),":",IJulia.JSONX.json(row))
+                    flush(stdout)
+                    nextfile = joinpath(@__DIR__,"live-"*string(length(rows)+1)*".json")
+                    while !isfile(nextfile)
+                        sleep(0.05)
                     end
-                    reply
+                    push!(sources,IJulia.JSONX.parse(read(nextfile,String)))
+                else
+                    row.status=="ok" || break
                 end
             end
-            push!(rows,row)
-            if isfile(joinpath(@__DIR__,"live"))
-                println("\nADEPT_CELL=",length(rows),":",IJulia.JSONX.json(row))
-                flush(stdout)
-                nextfile = joinpath(@__DIR__,"live-"*string(length(rows)+1)*".json")
-                while !isfile(nextfile)
-                    sleep(0.05)
-                end
-                push!(sources,IJulia.JSONX.parse(read(nextfile,String)))
-            else
-                row.status=="ok" || break
-            end
+            rows
+        finally
+            close(shell)
+            close(outputs)
         end
-        rows
-    finally
-        close(shell)
-        close(outputs)
     end
+    println("\nADEPT_ROWS_",_adept_nonce,"=",IJulia.JSONX.json(values_seen))
 end
-println("ADEPT_ROWS=",IJulia.JSONX.json(values_seen))

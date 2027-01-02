@@ -1,4 +1,4 @@
-import { LiveKernel } from "../../../packages/execution/src/live-kernel.ts";
+import { LiveKernel, LiveKernelLimitError } from "../../../packages/execution/src/live-kernel.ts";
 import type { KernelSession } from "../../../packages/contracts/src/index.ts";
 import { nativeEnvironment, nativeProfile, runNativeCells } from "../../../packages/execution/src/native-cells.ts";
 import path from "node:path";
@@ -45,7 +45,7 @@ type Memory = {
   channel: LiveKernel;
   controller: AbortController;
   finished: Promise<void>;
-  revisions: { position: number; revision: string; id?: string }[];
+  revisions: Map<string, { position: number; revision: string; id?: string }>;
 };
 const memories = new WeakMap<Project, Memory>();
 export function kernelSession(p: Project) {
@@ -461,7 +461,7 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
             channel,
             controller: job.controller,
             finished: Promise.resolve(),
-            revisions: [],
+            revisions: new Map(),
             session: {
               kernelInstanceId: runId,
               lastRun: runId,
@@ -477,34 +477,38 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
         if (!previous)
           memory.finished = execute(job.controller.signal)
             .then(
-              () => memory.channel.close(Error("Kernel exited")),
+              () => memory.channel.close(new KernelFault("kernelExit", "Kernel exited")),
               err => memory.channel.close(err),
             )
             .finally(() => {
               if (memories.get(p) === memory) memories.delete(p);
             });
       }
+      const currentPos = batch.positions[0];
+      const currentCell = cells[currentPos];
+      const currentKey = currentCell?.id ?? "pos:" + currentPos;
       const staleInputs = memory
         ? [
             ...new Set(
-              memory.revisions
-                .filter(
-                  r =>
-                    cells[r.position]?.kind !== "code" ||
-                    cells[r.position].id !== r.id ||
-                    digest(cells[r.position].source) !== r.revision,
-                )
-                .map(r => r.position),
+              [...memory.revisions.entries()].flatMap(([key, r]) => {
+                if (key === currentKey) return [];
+                const idx = r.id ? cells.findIndex(c => c.id === r.id) : r.position;
+                const cell = idx >= 0 ? cells[idx] : undefined;
+                if (!cell || cell.kind !== "code" || digest(cell.source) !== r.revision) {
+                  return [idx >= 0 ? idx : r.position];
+                }
+                return [];
+              }),
             ),
           ]
         : [];
       const result = memory
         ? { rows: notebookRows.parse([await memory.channel.request(sources[0], job.controller.signal)]), staleInputs }
         : await execute(job.controller.signal);
-      if (!parameter)
-        memory?.revisions.push({
-          position: batch.positions[0],
-          id: cells[batch.positions[0]].id,
+      if (!parameter && memory && result.rows.every(r => r.status === "ok"))
+        memory.revisions.set(currentKey, {
+          position: currentPos,
+          id: currentCell.id,
           revision: digest(sources[0]),
         });
       if (job.detached) return;
@@ -553,12 +557,16 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
         fault =
           e instanceof KernelFault
             ? e.code
-            : e instanceof ServiceError && e.failure.code === "SANDBOX_DENIED"
-              ? "kernelSandbox"
-              : e instanceof ServiceError && e.failure.code === "CONFIG_CONFLICT"
-                ? "kernelProfile"
-                : "kernelFailure";
-        if (fault === "kernelExit" || fault === "kernelTimeout") outcome = "interrupted";
+            : e instanceof LiveKernelLimitError
+              ? "kernelLimit"
+              : e instanceof DOMException && e.name === "TimeoutError"
+                ? "kernelTimeout"
+                : e instanceof ServiceError && e.failure.code === "SANDBOX_DENIED"
+                  ? "kernelSandbox"
+                  : e instanceof ServiceError && e.failure.code === "CONFIG_CONFLICT"
+                    ? "kernelProfile"
+                    : "kernelFailure";
+        if (fault === "kernelExit" || fault === "kernelTimeout" || fault === "kernelLimit") outcome = "interrupted";
       }
     }
     if (!job.detached)

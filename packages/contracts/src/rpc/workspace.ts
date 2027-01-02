@@ -44,6 +44,7 @@ export const workspaceMethods = {
       projectId,
       requestId: requiredText("requestId").pipe(z.string().max(160)),
       checkpointId: z.uuid(),
+      preserveExternal: z.boolean().optional(),
     }),
     errors: ["PROJECT_NOT_OPEN", "UNAUTHORIZED", "CONFIG_CONFLICT", "REQUEST_ID_REUSED"],
   }),

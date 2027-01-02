@@ -1,10 +1,11 @@
 import type { KernelProgress } from "../../contracts/src/notebook.ts";
 import type { LiveKernel } from "./live-kernel.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { appFile, digest, normalizeSandboxGrant, type NotebookEnvironment } from "../../contracts/src/index.ts";
+import { isInside } from "./inside.ts";
 import { checkedRows, KernelFault } from "./python-cells.ts";
 import { prepareNativeKernelSandbox } from "./sandbox.ts";
 import { executeSandboxedOnce } from "./sandbox-runner.ts";
@@ -118,9 +119,15 @@ export async function nativeEnvironment(host: string, engine: Engine): Promise<N
 }
 
 // Hash the actual staged bytes in deterministic order. No junctions or user-provided entry points.
-async function stage(from: string, to?: string, signal?: AbortSignal, progress?: (p: KernelProgress) => void) {
+export async function stageKernelTree(
+  from: string,
+  to?: string,
+  signal?: AbortSignal,
+  progress?: (p: KernelProgress) => void,
+) {
   let files = 0;
   const sum = createHash("sha256");
+  const rootReal = await fs.realpath(from);
   async function walk(relative: string) {
     const entries = await fs.readdir(path.join(from, relative), { withFileTypes: true });
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -136,9 +143,12 @@ async function stage(from: string, to?: string, signal?: AbortSignal, progress?:
         sum.update(JSON.stringify([name, await fileDigest(out, signal)]));
         progress?.({ phase: "staging", files: ++files });
       } else if (!windows && e.isSymbolicLink()) {
-        const link = await fs.readlink(path.join(from, name));
-        const dest = path.resolve(path.dirname(path.join(from, name)), link);
+        const entryPath = path.join(from, name);
+        const link = await fs.readlink(entryPath);
+        const dest = path.resolve(path.dirname(entryPath), link);
         if (path.isAbsolute(link) || !dest.startsWith(from + path.sep)) throw Error("External link in kernel");
+        const targetReal = await fs.realpath(entryPath);
+        if (targetReal !== rootReal && !isInside(rootReal, targetReal)) throw Error("External link in kernel");
         if (to) await fs.symlink(link, out);
         sum.update(JSON.stringify([name, "link", link]));
       } else throw Error("Unsupported kernel file");
@@ -147,6 +157,7 @@ async function stage(from: string, to?: string, signal?: AbortSignal, progress?:
   await walk("");
   return sum.digest("hex");
 }
+const stage = stageKernelTree;
 
 export async function runNativeCells(
   host: string,
@@ -185,7 +196,13 @@ export async function runNativeCells(
     await fs.writeFile(path.join(attemptIn, "cells.json"), JSON.stringify(sources), { flag: "wx" });
     const input = process.platform === "linux" ? "/work/in" : attemptIn;
     const tmp = process.platform === "linux" ? "/work/tmp" : attemptTmp;
-    const env: Record<string, string> = { HOME: tmp, USERPROFILE: tmp, OPENBLAS_NUM_THREADS: "1" };
+    const frameNonce = randomBytes(16).toString("hex");
+    const env: Record<string, string> = {
+      HOME: tmp,
+      USERPROFILE: tmp,
+      OPENBLAS_NUM_THREADS: "1",
+      ADEPT_FRAME_NONCE: frameNonce,
+    };
     if (jl)
       Object.assign(env, {
         HOME: input,
@@ -252,15 +269,32 @@ export async function runNativeCells(
       spec.args.splice(2, 0, "/usr/bin/env", "DYLD_LIBRARY_PATH=" + env.LD_LIBRARY_PATH);
     }
     signal?.throwIfAborted();
-    await live?.attach(attemptIn);
+    await live?.attach(attemptIn, frameNonce);
     progress?.({ phase: "executing" });
-    const result = await executeSandboxedOnce(spec, grant, signal, live?.chunk);
+    const result = await executeSandboxedOnce(
+      spec,
+      grant,
+      signal,
+      live?.chunk,
+      live
+        ? {
+            liveMode: true,
+            onResetTimer: reset => {
+              live.onActivity = reset;
+            },
+          }
+        : undefined,
+    );
     if (diagnoseControl && result.exitCode !== 0 && process.env.GITHUB_ACTIONS === "true") {
       const detail = result.stderr.toString("utf8").replaceAll(dir, "<stage>").replaceAll(host, "<host>").slice(-1600);
       console.error("Native setup diagnostic", engine, JSON.stringify(detail));
     }
-    const line = result.stdout.toString().trimEnd().split("\n").at(-1);
-    const rows = checkedRows(result, line?.startsWith("ADEPT_ROWS=") ? line.slice(11) : "", sources);
+    const framePrefix = "ADEPT_ROWS_" + frameNonce + "=";
+    const line = result.stdout
+      .toString("utf8")
+      .split(/\r?\n/)
+      .findLast(l => l.startsWith(framePrefix));
+    const rows = checkedRows(result, line ? line.slice(framePrefix.length) : "", sources);
     if (collectBuild && rows.length === sources.length && rows.every(r => r.status === "ok"))
       await collectBuild(attemptTmp);
     return {
