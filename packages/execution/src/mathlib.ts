@@ -23,6 +23,14 @@ export function mathlibPlan() {
 function cache(host: string) {
   return path.join(host, "toolchains", "archives", "mathlib");
 }
+export async function isMathlibCached(host: string): Promise<boolean> {
+  const dir = cache(host);
+  for (const p of mathlibArchives) {
+    const info = await fs.lstat(path.join(dir, p.sha256 + ".tgz")).catch(() => null);
+    if (!info || !info.isFile() || info.size !== p.size) return false;
+  }
+  return true;
+}
 export async function installMathlib(host: string, approved: string, signal?: AbortSignal) {
   const plan = mathlibPlan();
   if (approved !== plan.planDigest) throw Error("Review the Mathlib plan again");

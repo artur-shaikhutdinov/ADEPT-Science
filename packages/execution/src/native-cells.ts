@@ -222,6 +222,7 @@ export async function runNativeCells(
   live?: LiveKernel,
   collectBuild?: (tmp: string) => Promise<void>,
   progress?: (p: KernelProgress) => void,
+  nativeBuild?: { cc: string; cxx?: string; make: string },
 ) {
   signal?.throwIfAborted();
 
@@ -230,7 +231,7 @@ export async function runNativeCells(
     requireOsSandbox: true,
     requiredControls: ["net-deny", "proc-tree-kill", "fs-ro-inputs", "fs-staging-only"],
     timeoutMs: 180000,
-    maxProcesses: 16,
+    maxProcesses: nativeBuild ? 64 : 16,
     maxMemoryMiB: 3072,
     maxOutputBytes: 4194304,
   });
@@ -291,6 +292,36 @@ export async function runNativeCells(
           ? { R_DEFAULT_PACKAGES: "NULL", R_ENABLE_JIT: "0", R_PROFILE: path.join(input, "adept.Rprofile") }
           : {}),
       });
+      if (collectBuild && nativeBuild) {
+        const ccPath = path.join(input, nativeBuild.cc);
+        const cxxPath = nativeBuild.cxx ? path.join(input, nativeBuild.cxx) : ccPath;
+        const makePath = path.join(input, nativeBuild.make);
+        const makevars = [
+          "CC = " + ccPath,
+          "CXX = " + cxxPath,
+          "SHLIB_LD = " + ccPath,
+          "SHLIB_CXXLD = " + cxxPath,
+          "MAKE = " + makePath,
+          "PKG_CPPFLAGS = -I" + path.join(rHome, "include"),
+          "",
+        ].join("\n");
+        await fs.writeFile(path.join(attemptIn, "adept.Makevars"), makevars, { flag: "wx" });
+        const compilerBins = windows
+          ? [
+              path.join(input, "Library/mingw-w64/bin"),
+              path.join(input, "Library/ucrt64/bin"),
+              path.join(input, "Library/usr/bin"),
+              path.join(input, "bin"),
+            ]
+          : [path.join(input, "bin")];
+        Object.assign(env, {
+          R_MAKEVARS_USER: path.join(input, "adept.Makevars"),
+          CC: ccPath,
+          CXX: cxxPath,
+          MAKE: makePath,
+          PATH: compilerBins.join(path.delimiter) + (windows ? "" : ":/usr/bin:/bin"),
+        });
+      }
       if (!windows)
         Object.assign(env, {
           R_SHARE_DIR: path.join(rHome, "share"),

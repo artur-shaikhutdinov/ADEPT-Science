@@ -83,13 +83,41 @@ def _adept_main():
             controls=[]
             if "ipywidgets" in sys.modules:
                 import ipywidgets as widgets
+                _bool_types=(widgets.Checkbox,widgets.ToggleButton)
+                _bounded_int=(widgets.IntSlider,widgets.BoundedIntText)
+                _bounded_float=(widgets.FloatSlider,widgets.BoundedFloatText)
+                _unbounded_num=(widgets.IntText,widgets.FloatText)
+                _choice_types=(widgets.Dropdown,widgets.RadioButtons,widgets.Select)
+                _allowed=_bool_types+_bounded_int+_bounded_float+_unbounded_num+_choice_types+(widgets.Text,)
                 for name, obj in list(kernel.shell.user_ns.items()):
                     if len(seen_controls)>=64: break
                     if not (name.isascii() and name.isidentifier() and not name.startswith("_") and len(name)<=64): continue
-                    if type(obj) not in (widgets.IntSlider,widgets.FloatSlider,widgets.Checkbox) or id(obj) in seen_controls: continue
-                    props=dict(variable=name,kind=type(obj).__name__,description=obj.description[:128],value=obj.value)
-                    if type(obj) is not widgets.Checkbox:
-                        props.update(min=obj.min,max=obj.max,step=obj.step or 1)
+                    if type(obj) not in _allowed or id(obj) in seen_controls: continue
+                    kind=type(obj).__name__
+                    desc=str(getattr(obj,"description",""))[:128]
+                    val=obj.value
+                    if type(obj) in _bool_types:
+                        if not isinstance(val,bool): continue
+                        props=dict(variable=name,kind=kind,description=desc,value=val)
+                    elif type(obj) in _bounded_int+_bounded_float:
+                        if isinstance(val,bool) or not isinstance(val,(int,float)) or not math.isfinite(val): continue
+                        step=getattr(obj,"step",None)
+                        step=step if (not isinstance(step,bool) and isinstance(step,(int,float)) and math.isfinite(step) and step>0) else (1 if type(obj) in _bounded_int else 0.1)
+                        props=dict(variable=name,kind=kind,description=desc,value=val,min=obj.min,max=obj.max,step=step)
+                    elif type(obj) in _unbounded_num:
+                        if isinstance(val,bool) or not isinstance(val,(int,float)) or not math.isfinite(val): continue
+                        props=dict(variable=name,kind=kind,description=desc,value=val)
+                    elif type(obj) in _choice_types:
+                        raw_opts=list(getattr(obj,"_options_values",getattr(obj,"options",())))
+                        if not raw_opts or len(raw_opts)>256: continue
+                        if not all(isinstance(v,(str,int,float,bool)) and (not isinstance(v,float) or math.isfinite(v)) and (not isinstance(v,str) or len(v)<=256) for v in raw_opts): continue
+                        if val not in raw_opts: continue
+                        props=dict(variable=name,kind=kind,description=desc,options=raw_opts,value=val)
+                    elif type(obj) is widgets.Text:
+                        if not isinstance(val,str) or len(val)>1024: continue
+                        props=dict(variable=name,kind=kind,description=desc,value=val)
+                    else:
+                        continue
                     seen_controls[id(obj)]=props
                     controls.append(props)
             results.append({"message":msg,"status":reply["content"]["status"],"outputs":outputs,"controls":controls})

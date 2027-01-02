@@ -8,6 +8,7 @@ import {
 import path from "node:path";
 import fs from "node:fs";
 import { runLeanCells } from "../../../packages/execution/src/lean.ts";
+import { isMathlibCached } from "../../../packages/execution/src/mathlib.ts";
 import { fileDigest } from "../../../packages/execution/src/archives.ts";
 import { version as leanVersion } from "../../../packages/execution/src/lean-install.ts";
 import { kernelFolder, kernelProfile, lockFileDigest, python } from "../../../packages/execution/src/kernel-install.ts";
@@ -265,6 +266,7 @@ export async function environments(hostDir: string): Promise<NotebookEnvironment
             state: "installed",
             executableDigest,
             profileDigest: digest(canonical([version, executableDigest])),
+            mathlibCached: await isMathlibCached(hostDir),
           };
         }
         const profile = kernelProfile(hostDir);
@@ -404,6 +406,9 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
   let execute: (
     signal: AbortSignal,
   ) => ReturnType<typeof runPythonCells> | ReturnType<typeof runLeanCells> | ReturnType<typeof runNativeCells>;
+  if (batch.mathlib && batch.engine !== "lean4") {
+    throw new ServiceError("INVALID_REQUEST", "Mathlib is only supported for Lean 4 notebook runs");
+  }
   if (batch.engine === "lean4") {
     const version = leanVersion,
       prefix = path.join(hostDir, "toolchains", "lean-" + version);
@@ -417,7 +422,13 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
     }
     requireProfile(batch, digest(canonical([version, executableSha256])));
     const runtime = { prefix, version, executableSha256 };
-    execute = signal => runLeanCells(runtime, hostDir, sources, signal);
+    const useMathlib = batch.mathlib === true;
+    execute = async signal => {
+      if (useMathlib && !(await isMathlibCached(hostDir))) {
+        throw new ServiceError("INVALID_REQUEST", "Cache Mathlib sources first");
+      }
+      return await runLeanCells(runtime, hostDir, sources, signal, useMathlib);
+    };
   } else if (batch.engine === "r" || batch.engine === "julia") {
     const engine = batch.engine;
     if (!batch.profileDigest) throw new ServiceError("CONFIG_CONFLICT", "Pinned native kernel required");

@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { installMathlib, mathlibPlan, stageMathlib } from "../packages/execution/src/mathlib.ts";
+import { installMathlib, isMathlibCached, mathlibPlan, stageMathlib } from "../packages/execution/src/mathlib.ts";
 import { checkLakeProject } from "../packages/execution/src/lake.ts";
+import { runLeanCells } from "../packages/execution/src/lean.ts";
 
 test("Mathlib rejects stale consent, archive damage and attempts to shadow dependencies", async t => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "mathlib-"));
@@ -52,5 +53,23 @@ test(
     );
     assert.equal(result.status, "compiled", result.diagnostics);
     assert.equal(result.mathlibPlanDigest, plan.planDigest);
+    assert.equal(await isMathlibCached(host!), true);
+
+    // V-06.4.4: Run Lean 4 notebook cells with cached Mathlib 4.37.1 directly.
+    const leanPrefix = path.join(host!, "toolchains", "lean-" + plan.version);
+    const leanSha = (await fs.readFile(path.join(leanPrefix, "lean.sha256"), "utf8")).trim();
+    const cellRun = await runLeanCells(
+      { prefix: leanPrefix, version: plan.version, executableSha256: leanSha },
+      host!,
+      ["import Mathlib.Data.Nat.Init", "theorem notebook_mathlib_ok (n : Nat) : n + 0 = n := Nat.add_zero n"],
+      undefined,
+      true,
+    );
+    assert.equal(cellRun.rows.length, 2);
+    assert.equal(cellRun.mathlib, true);
+    assert.ok(
+      cellRun.rows.every(r => r.status === "ok"),
+      JSON.stringify(cellRun.rows),
+    );
   },
 );

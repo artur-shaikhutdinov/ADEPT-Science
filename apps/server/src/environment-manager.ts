@@ -51,7 +51,10 @@ async function fixedPlan(engine: "python" | "lean4") {
 }
 export function environmentManager() {
   const pendingSource = new Map<string, { directory: string; planDigest: string }>();
-  const pendingResolve = new Map<string, { lock?: Awaited<ReturnType<typeof readRLock>>; planDigest: string }>();
+  const pendingResolve = new Map<
+    string,
+    { lock?: Awaited<ReturnType<typeof readRLock>>; compilers?: boolean; planDigest: string }
+  >();
   const jobs = new Map<string, { key: string; controller: AbortController; done: Promise<void> }>();
   const run = async (
     host: string,
@@ -131,9 +134,9 @@ export function environmentManager() {
           signal.throwIfAborted();
           if (!("inventory" in plan)) throw Error("Expected source plan");
           checkTrust();
-          const { name, version, runtime, inventory, profileDigest, planDigest } = plan;
+          const { name, version, runtime, inventory, profileDigest, planDigest, mode, compiler } = plan;
           pendingSource.set(projectId, { directory: action.directory, planDigest });
-          return { kind: "source", name, version, runtime, inventory, profileDigest, planDigest };
+          return { kind: "source", name, version, runtime, inventory, profileDigest, planDigest, mode, compiler };
         }
         case "build": {
           const sourceEntry = pendingSource.get(projectId);
@@ -153,13 +156,16 @@ export function environmentManager() {
           if (action.kind === "renv" && (engine !== "r" || !action.file))
             throw new ServiceError("INVALID_REQUEST", "Select renv.lock for R");
           const lock = action.kind === "renv" ? await readRLock(action.file!) : undefined;
+          const compilers = engine === "r" && action.compilers === true;
           const plan =
-            engine === "r" ? await prepareR(host, undefined, signal, lock) : await prepare(host, undefined, signal);
+            engine === "r"
+              ? await prepareR(host, undefined, signal, lock, undefined, compilers)
+              : await prepare(host, undefined, signal);
           signal.throwIfAborted();
           if (!("platform" in plan)) throw Error("Expected plan");
           const { bavail, bsize } = await statfs(host);
           if ("resolveOnly" in plan) {
-            pendingResolve.set(projectId, { lock, planDigest: plan.planDigest });
+            pendingResolve.set(projectId, { lock, compilers, planDigest: plan.planDigest });
             return {
               kind: "plan",
               resolveOnly: true,
@@ -209,7 +215,7 @@ export function environmentManager() {
           if (!entry || entry.planDigest !== action.planDigest)
             throw new ServiceError("CONFIG_CONFLICT", "Review the R resolution plan first");
           pendingResolve.delete(projectId);
-          const plan = await prepareR(host, undefined, signal, entry.lock, action.planDigest);
+          const plan = await prepareR(host, undefined, signal, entry.lock, action.planDigest, entry.compilers === true);
           signal.throwIfAborted();
           if (!("bytes" in plan)) throw Error("Expected resolved R archive plan");
           const { bavail, bsize } = await statfs(host);

@@ -27,6 +27,12 @@ const item = z.object({
   size: z.number().int().positive().max(1500000000),
 });
 const specs = ["r-base=4.6.2", "r-irkernel=1.3.2", "r-renv=1.3.1"];
+const compilerSpecs: Record<string, string[]> = {
+  "linux-x64": ["c-compiler", "cxx-compiler", "make"],
+  "darwin-arm64": ["c-compiler", "cxx-compiler", "make"],
+  "darwin-x64": ["c-compiler", "cxx-compiler", "make"],
+  "win32-x64": ["m2w64-gcc", "m2-make"],
+};
 // An explicit conda-forge translation of CRAN pins. No renv hooks, repository
 // URLs or code from the input file are evaluated or passed to the resolver.
 const pin = z.strictObject({
@@ -80,7 +86,7 @@ export async function verifyRPins(prefix: string, lock: Lock) {
       throw Error("Installed R package differs from renv.lock: " + p.name);
   }
 }
-export function rPlan(platform: string, raw: unknown, lock?: Lock) {
+export function rPlan(platform: string, raw: unknown, lock?: Lock, compilers = false) {
   if (lock) lock = lockSchema.parse(lock);
   const config = targets[platform];
   if (!config) throw Error("Unsupported R platform");
@@ -88,18 +94,33 @@ export function rPlan(platform: string, raw: unknown, lock?: Lock) {
   const packages = z.array(item).max(512).parse(raw);
   const names = new Set(packages.map(p => p.name));
   const bytes = packages.reduce((n, p) => n + p.size, 0);
+  const required = [
+    ...specs,
+    ...(compilers ? (compilerSpecs[platform] ?? []) : []),
+    ...(lock?.pins.map(condaPin) ?? []),
+  ];
   if (
     names.size !== packages.length ||
     bytes > 4_000_000_000 ||
     packages.some(p => !p.url.includes("/noarch/") && !p.url.includes("/" + subdir + "/")) ||
-    ![...specs, ...(lock?.pins.map(condaPin) ?? [])].every(s => packages.some(p => p.name + "=" + p.version === s))
+    !required.every(s =>
+      s.includes("=") ? packages.some(p => p.name + "=" + p.version === s) : packages.some(p => p.name === s),
+    )
   )
     throw Error("Unexpected R package plan");
-  const plan = { platform, managerDigest, release, packages, bytes, ...(lock ? { lock } : {}) };
+  const plan = {
+    platform,
+    managerDigest,
+    release,
+    packages,
+    bytes,
+    ...(lock ? { lock } : {}),
+    ...(compilers ? { compilers: true as const } : {}),
+  };
   return { ...plan, planDigest: digest(canonical(plan)) };
 }
 
-export function rResolvePlan(platform: string, lock?: Lock) {
+export function rResolvePlan(platform: string, lock?: Lock, compilers = false) {
   if (lock) lock = lockSchema.parse(lock);
   const config = targets[platform];
   if (!config) throw Error("Unsupported R platform");
@@ -108,7 +129,9 @@ export function rResolvePlan(platform: string, lock?: Lock) {
   const managerUrl =
     "https://github.com/mamba-org/micromamba-releases/releases/download/" + release + "/micromamba-" + suffix;
   const channel = "https://conda.anaconda.org/conda-forge";
-  const requested = [...new Set([...specs, ...(lock?.pins.map(condaPin) ?? [])])];
+  const requested = [
+    ...new Set([...specs, ...(compilers ? (compilerSpecs[platform] ?? []) : []), ...(lock?.pins.map(condaPin) ?? [])]),
+  ];
   const spec = {
     platform,
     release,
@@ -117,6 +140,7 @@ export function rResolvePlan(platform: string, lock?: Lock) {
     channel,
     specs: requested,
     ...(lock ? { lock } : {}),
+    ...(compilers ? { compilers: true as const } : {}),
   };
   return { ...spec, planDigest: digest(canonical(spec)) };
 }
@@ -130,6 +154,7 @@ export async function prepareR(
   signal?: AbortSignal,
   lock?: Lock,
   resolveConsent?: string,
+  compilers = false,
 ) {
   if (lock) {
     lock = lockSchema.parse(lock);
@@ -139,7 +164,7 @@ export async function prepareR(
   const config = targets[platform];
   if (!config) throw Error("Unsupported R platform");
   if (approved === undefined) {
-    const resolvePlan = rResolvePlan(platform, lock);
+    const resolvePlan = rResolvePlan(platform, lock, compilers);
     if (resolveConsent === undefined) return { ...resolvePlan, resolveOnly: true as const };
     if (resolveConsent !== resolvePlan.planDigest) throw Error("Changed R resolution plan");
   }
@@ -151,7 +176,9 @@ export async function prepareR(
   const exe = path.join(base, "micromamba-" + release + "-" + suffix);
   const read = async (id: string) => {
     const raw = JSON.parse(await fs.readFile(path.join(plans, hash.parse(id) + ".json"), "utf8"));
-    return Array.isArray(raw) ? rPlan(platform, raw) : rPlan(platform, raw.packages, lockSchema.parse(raw.lock));
+    return Array.isArray(raw)
+      ? rPlan(platform, raw)
+      : rPlan(platform, raw.packages, raw.lock ? lockSchema.parse(raw.lock) : undefined, raw.compilers === true);
   };
   const plan = approved === undefined ? undefined : await read(approved);
   if (plan && plan.planDigest !== approved) throw Error("Changed R package plan");
@@ -222,7 +249,11 @@ export async function prepareR(
         "--override-channels",
         "--channel",
         "conda-forge",
-        ...new Set([...specs, ...(lock?.pins.map(condaPin) ?? [])]),
+        ...new Set([
+          ...specs,
+          ...(compilers ? (compilerSpecs[platform] ?? []) : []),
+          ...(lock?.pins.map(condaPin) ?? []),
+        ]),
       );
     const { stdout } = await promisify(execFile)(exe, args, {
       cwd: stage,
@@ -235,13 +266,21 @@ export async function prepareR(
     const result = JSON.parse(stdout);
     if (result.success !== true) throw Error("R preparation failed");
     if (!plan) {
-      const preview = rPlan(platform, result.actions.LINK, lock);
+      const preview = rPlan(platform, result.actions.LINK, lock, compilers);
       const dest = path.join(plans, preview.planDigest + ".json");
       await fs
-        .writeFile(dest, canonical(lock ? { packages: preview.packages, lock } : preview.packages), {
-          flag: "wx",
-          mode: 0o600,
-        })
+        .writeFile(
+          dest,
+          canonical(
+            lock || compilers
+              ? { packages: preview.packages, ...(lock ? { lock } : {}), ...(compilers ? { compilers: true } : {}) }
+              : preview.packages,
+          ),
+          {
+            flag: "wx",
+            mode: 0o600,
+          },
+        )
         .catch(async (e: NodeJS.ErrnoException) => {
           if (e.code !== "EEXIST" || (await read(preview.planDigest)).planDigest !== preview.planDigest) throw e;
         });
