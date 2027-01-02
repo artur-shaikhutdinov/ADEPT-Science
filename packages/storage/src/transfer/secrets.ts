@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { createHash } from "node:crypto";
 import { ServiceError, type TransferIssue } from "../../../contracts/src/index.ts";
 
 export const SECRET_SCAN_VERSION = 1 as const;
@@ -118,9 +119,10 @@ export async function scanFileForSecrets(
   subjectId: string,
   immutable: boolean,
   options: { maxBytes?: bigint; optionalComponentId?: string; signal?: AbortSignal } = {},
-): Promise<{ findings: SecretFinding[]; bytesScanned: bigint }> {
+): Promise<{ findings: SecretFinding[]; bytesScanned: bigint; prefixSha256: string }> {
   const fh = await fs.promises.open(filePath, "r");
   const buf = Buffer.allocUnsafe(SCAN_CHUNK_SIZE);
+  const sha = createHash("sha256");
   const findings: SecretFinding[] = [];
   const seenCategories = new Set<SecretCategory>();
   let bytesScanned = 0n;
@@ -145,6 +147,7 @@ export async function scanFileForSecrets(
       if (bytesRead === 0) break;
 
       const slice = buf.subarray(0, bytesRead);
+      sha.update(slice);
       if (!checkedBinary) {
         checkedBinary = true;
         if (looksBinary(slice) && limit > DEFAULT_MAX_BINARY_SCAN_BYTES) {
@@ -187,7 +190,7 @@ export async function scanFileForSecrets(
       if (pos >= binaryCap) break;
     }
 
-    return { findings, bytesScanned };
+    return { findings, bytesScanned, prefixSha256: sha.digest("hex") };
   } finally {
     await fh.close();
   }

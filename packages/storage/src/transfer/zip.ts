@@ -2042,7 +2042,7 @@ export class Zip64Reader {
     return { dataOffset, hasZip64Lfh };
   }
 
-  private async verifyDataDescriptor(entry: ZipEntryMeta, ddOffset: bigint, isZip64: boolean) {
+  private async verifyDataDescriptor(entry: ZipEntryMeta, ddOffset: bigint, isZip64: boolean): Promise<bigint> {
     const needLen = isZip64 ? 24 : 16;
     if (ddOffset + BigInt(needLen - 4) > this.cdOffset) {
       throw new ServiceError("CORRUPT_STORE", `Truncated Data Descriptor for ${entry.name}`);
@@ -2063,6 +2063,7 @@ export class Zip64Reader {
       if (ddCrc !== entry.crc32 || ddComp !== entry.compressedSize || ddUncomp !== entry.uncompressedSize) {
         throw new ServiceError("CORRUPT_STORE", `ZIP64 Data Descriptor mismatch for ${entry.name}`);
       }
+      return BigInt(off + 20);
     } else {
       if (off + 12 > buf.length) throw new ServiceError("CORRUPT_STORE", `Truncated Data Descriptor: ${entry.name}`);
       const ddCrc = buf.readUInt32LE(off);
@@ -2071,6 +2072,7 @@ export class Zip64Reader {
       if (ddCrc !== entry.crc32 || ddComp !== entry.compressedSize || ddUncomp !== entry.uncompressedSize) {
         throw new ServiceError("CORRUPT_STORE", `Data Descriptor mismatch for ${entry.name}`);
       }
+      return BigInt(off + 12);
     }
   }
 
@@ -2108,7 +2110,13 @@ export class Zip64Reader {
     entry: ZipEntryMeta,
     onChunk: (chunk: Uint8Array) => void | Promise<void>,
     options: { signal?: AbortSignal; maxTotalRemaining?: bigint } = {},
-  ): Promise<{ crc32: number; sha256: string; uncompressedSize: bigint; compressedSize: bigint }> {
+  ): Promise<{
+    crc32: number;
+    sha256: string;
+    uncompressedSize: bigint;
+    compressedSize: bigint;
+    actualLocalEnd: bigint;
+  }> {
     this.assertOpen();
     checkAbort(options.signal);
     assertEntrySecurityAttributes(entry);
@@ -2299,9 +2307,15 @@ export class Zip64Reader {
       );
     }
 
+    let ddBytes = 0n;
     if ((entry.flags & FLAG_DATA_DESCRIPTOR) !== 0) {
       const isZip64Dd = hasZip64Lfh || entry.compressedSize >= UINT32_MAX || entry.uncompressedSize >= UINT32_MAX;
-      await this.verifyDataDescriptor(entry, dataOffset + entry.compressedSize, isZip64Dd);
+      ddBytes = await this.verifyDataDescriptor(entry, dataOffset + entry.compressedSize, isZip64Dd);
+    }
+
+    const actualLocalEnd = dataOffset + entry.compressedSize + ddBytes;
+    if (actualLocalEnd > this.cdOffset) {
+      throw new ServiceError("CORRUPT_STORE", `Local entry record extends into Central Directory: ${entry.name}`);
     }
 
     return {
@@ -2309,6 +2323,7 @@ export class Zip64Reader {
       sha256: sha.digest("hex"),
       uncompressedSize: actualUncompressed,
       compressedSize: entry.compressedSize,
+      actualLocalEnd,
     };
   }
 

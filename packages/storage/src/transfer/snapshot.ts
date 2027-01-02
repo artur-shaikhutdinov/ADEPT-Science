@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { createHash, hash as oneShotHash, randomUUID } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import {
   canonical,
@@ -140,6 +141,8 @@ type CapturedFile = {
   mode: number;
   maxBytes?: bigint;
   sha256?: string;
+  prefixSha256?: string;
+  prefixShaBytes?: bigint;
 };
 
 export type CapturedSnapshot = {
@@ -1258,6 +1261,8 @@ export async function planExportSnapshot(
       optionalComponentId: `stream:${sf.relPath}`,
       signal: opts.signal,
     });
+    sf.prefixSha256 = s.prefixSha256;
+    sf.prefixShaBytes = s.bytesScanned;
     secretFindings.push(...s.findings);
   }
   for (const cas of casDigests) {
@@ -1271,6 +1276,8 @@ export async function planExportSnapshot(
       optionalComponentId: `workspace:${wf.relPath}`,
       signal: opts.signal,
     });
+    wf.prefixSha256 = s.prefixSha256;
+    wf.prefixShaBytes = s.bytesScanned;
     secretFindings.push(...s.findings);
   }
   if (gitState.info.isRepo && gitState.info.selectedMode === "bundle" && gitState.info.refs.length > 0) {
@@ -1490,13 +1497,41 @@ async function verifySnapshotPrefixInvariance(project: Project, snapshot: Captur
       throw new ServiceError("SNAPSHOT_CHANGED", "threads.json changed during export; create a new transfer plan.");
     }
   }
+  for (const sf of snapshot.streamFiles) {
+    const bound = sf.maxBytes ?? sf.bytes;
+    const st = await fs.promises.lstat(sf.filePath).catch(() => null);
+    if (!st || !st.isFile() || BigInt(st.size) < bound) {
+      throw new ServiceError(
+        "SNAPSHOT_CHANGED",
+        `Stream file truncated or removed during export (${sf.relPath}); create a new transfer plan.`,
+      );
+    }
+    if (sf.prefixSha256 !== undefined && sf.prefixShaBytes !== undefined) {
+      const prefix = await hashFilePrefix(sf.filePath, sf.prefixShaBytes, signal).catch(() => null);
+      if (!prefix || prefix.bytes !== sf.prefixShaBytes || prefix.sha256 !== sf.prefixSha256) {
+        throw new ServiceError(
+          "SNAPSHOT_CHANGED",
+          `Stream file prefix changed during export (${sf.relPath}); create a new transfer plan.`,
+        );
+      }
+    }
+  }
   for (const wf of snapshot.workspaceFiles) {
     const st = await fs.promises.lstat(wf.filePath).catch(() => null);
-    if (!st || !st.isFile() || BigInt(st.size) !== wf.bytes || Math.trunc(st.mtimeMs) !== Math.trunc(wf.mtimeMs)) {
+    if (!st || !st.isFile() || BigInt(st.size) !== wf.bytes) {
       throw new ServiceError(
         "SNAPSHOT_CHANGED",
         `Workspace file changed during export (${wf.relPath}); create a new transfer plan.`,
       );
+    }
+    if (wf.prefixSha256 !== undefined && wf.prefixShaBytes !== undefined) {
+      const prefix = await hashFilePrefix(wf.filePath, wf.prefixShaBytes, signal).catch(() => null);
+      if (!prefix || prefix.bytes !== wf.prefixShaBytes || prefix.sha256 !== wf.prefixSha256) {
+        throw new ServiceError(
+          "SNAPSHOT_CHANGED",
+          `Workspace file content changed during export (${wf.relPath}); create a new transfer plan.`,
+        );
+      }
     }
   }
 }
@@ -1798,13 +1833,25 @@ export async function exportArchive(
     for (const sf of snapshot.streamFiles) {
       checkAbort(opts.signal);
       emitProgress("writing", sf.archivePath);
-      const res = await writer.addFile(sf.archivePath, sf.filePath, {
-        maxBytes: sf.maxBytes,
-        unixMode: sf.mode,
-        onProgress: delta => {
-          bytesProcessed += BigInt(delta);
-        },
-      });
+      const streamBound = sf.maxBytes ?? sf.bytes;
+      const expectStreamSha =
+        sf.prefixSha256 !== undefined && sf.prefixShaBytes === streamBound ? sf.prefixSha256 : undefined;
+      let res;
+      try {
+        res = await writer.addFile(sf.archivePath, sf.filePath, {
+          maxBytes: sf.maxBytes,
+          unixMode: sf.mode,
+          expectedSha256: expectStreamSha,
+          onProgress: delta => {
+            bytesProcessed += BigInt(delta);
+          },
+        });
+      } catch (err) {
+        if (expectStreamSha && err instanceof ServiceError && err.failure.code === "CORRUPT_STORE") {
+          throw new ServiceError("SNAPSHOT_CHANGED", `Stream file changed during export (${sf.relPath})`);
+        }
+        throw err;
+      }
       filesProcessed++;
       await recordChecksum(res.sha256, sf.archivePath);
       await recordInventory({
@@ -1873,6 +1920,14 @@ export async function exportArchive(
           filesProcessed++;
           writtenCasDigests.add(ds.digest);
           await recordChecksum(res.sha256, casPath);
+          await recordInventory({
+            kind: "cas-object",
+            path: casPath,
+            bytes: res.uncompressedSize.toString(),
+            sha256: res.sha256,
+            role: "external-dataset-cas",
+            storage: res.method === ZIP_METHOD_STORE ? "store" : "deflate",
+          });
         }
         embeddedCount++;
         await recordInventory({
@@ -1911,12 +1966,22 @@ export async function exportArchive(
     for (const wf of snapshot.workspaceFiles) {
       checkAbort(opts.signal);
       emitProgress("writing", wf.archivePath);
-      const res = await writer.addFile(wf.archivePath, wf.filePath, {
-        unixMode: wf.mode,
-        onProgress: delta => {
-          bytesProcessed += BigInt(delta);
-        },
-      });
+      const expectWsSha = wf.prefixSha256 !== undefined && wf.prefixShaBytes === wf.bytes ? wf.prefixSha256 : undefined;
+      let res;
+      try {
+        res = await writer.addFile(wf.archivePath, wf.filePath, {
+          unixMode: wf.mode,
+          expectedSha256: expectWsSha,
+          onProgress: delta => {
+            bytesProcessed += BigInt(delta);
+          },
+        });
+      } catch (err) {
+        if (expectWsSha && err instanceof ServiceError && err.failure.code === "CORRUPT_STORE") {
+          throw new ServiceError("SNAPSHOT_CHANGED", `Workspace file changed during export (${wf.relPath})`);
+        }
+        throw err;
+      }
       filesProcessed++;
       await recordChecksum(res.sha256, wf.archivePath);
       await recordInventory({
@@ -1943,6 +2008,7 @@ export async function exportArchive(
         emitProgress("writing", "git/revisions.json");
         const revBytes = Buffer.from(JSON.stringify(gitState.revisionsPayload, null, 2) + "\n", "utf8");
         const res = await writer.addBuffer("git/revisions.json", revBytes, { method: ZIP_METHOD_DEFLATE });
+        bytesProcessed += res.uncompressedSize;
         filesProcessed++;
         await recordChecksum(res.sha256, "git/revisions.json");
         await recordInventory({
@@ -1959,6 +2025,7 @@ export async function exportArchive(
         const bundleTmp = path.join(workDir, "project.bundle");
         await createAndVerifyGitBundle(snapshot.projectRoot, snapshot.git.refs, bundleTmp, opts.signal);
         const res = await writer.addFile("git/project.bundle", bundleTmp, { method: ZIP_METHOD_STORE });
+        bytesProcessed += res.uncompressedSize;
         filesProcessed++;
         gitBundleIncluded = true;
         await recordChecksum(res.sha256, "git/project.bundle");
@@ -2644,10 +2711,11 @@ async function extractAndVerifyZipToStaging(
         }
       };
 
+      const invDecoder = new StringDecoder("utf8");
       const invStreamRes = await reader.streamEntry(
         inventoryEntry,
         chunk => {
-          leftover += Buffer.from(chunk).toString("utf8");
+          leftover += invDecoder.write(chunk);
           let nl = leftover.indexOf("\n");
           while (nl !== -1) {
             const line = leftover.slice(0, nl).replace(/\r$/, "");
@@ -2661,7 +2729,10 @@ async function extractAndVerifyZipToStaging(
         },
         { signal: opts.signal, maxTotalRemaining: limits.maxTotalUncompressedBytes },
       );
-      if (leftover.length > 0) handleLine(leftover.replace(/\r$/, ""));
+      leftover += invDecoder.end();
+      if (leftover.length > 0) {
+        for (const rem of leftover.split("\n")) handleLine(rem.replace(/\r$/, ""));
+      }
       if (invStreamRes.sha256 !== manifest.inventorySha256) {
         throw new ServiceError("CORRUPT_STORE", "inventory.ndjson SHA-256 does not match manifest.inventorySha256");
       }
@@ -2705,10 +2776,11 @@ async function extractAndVerifyZipToStaging(
         checksumsAcc = addMultisetHash(checksumsAcc, `${entryPath}\0${sha256}`);
       };
 
+      const sumDecoder = new StringDecoder("utf8");
       await reader.streamEntry(
         checksumsEntry,
         chunk => {
-          leftover += Buffer.from(chunk).toString("utf8");
+          leftover += sumDecoder.write(chunk);
           let nl = leftover.indexOf("\n");
           while (nl !== -1) {
             const line = leftover.slice(0, nl).replace(/\r$/, "");
@@ -2722,7 +2794,10 @@ async function extractAndVerifyZipToStaging(
         },
         { signal: opts.signal, maxTotalRemaining: limits.maxTotalUncompressedBytes },
       );
-      if (leftover.length > 0) handleLine(leftover.replace(/\r$/, ""));
+      leftover += sumDecoder.end();
+      if (leftover.length > 0) {
+        for (const rem of leftover.split("\n")) handleLine(rem.replace(/\r$/, ""));
+      }
       const usedSum = sumPathHashes.subarray(0, sumPathCount);
       usedSum.sort();
       for (let i = 1; i < usedSum.length; i++) {
@@ -2747,7 +2822,7 @@ async function extractAndVerifyZipToStaging(
       if (err instanceof ServiceError) throw err;
     }
 
-    // 5. Stream-extract & verify EVERY entry against CRC32, SHA-256, checksums.sha256, and inventory.ndjson.
+    // 5. Stream-extract & verify EVERY entry against CRC32, SHA-256, exact LFH ranges, checksums.sha256, and inventory.ndjson.
     emitProgress("extracting", totalBytes, totalFiles, manifest.projectId);
     let remainingBudget = limits.maxTotalUncompressedBytes;
     let actualChecksumsAcc = 0n;
@@ -2758,8 +2833,9 @@ async function extractAndVerifyZipToStaging(
     let extractedCasCount = 0;
     const verifiedEmbeddedDigests = new Set<string>();
     let hasGitBundle = false;
-    let embeddedCasPayloadBytes = 0n;
-    let embeddedCasPayloadCount = 0;
+    const exactStarts = new BigUint64Array(totalFiles);
+    const exactEnds = new BigUint64Array(totalFiles);
+    let exactRangeCount = 0;
 
     for await (const entry of reader.entries({ signal: opts.signal })) {
       checkAbort(opts.signal);
@@ -2799,6 +2875,12 @@ async function extractAndVerifyZipToStaging(
           { signal: opts.signal, maxTotalRemaining: remainingBudget },
         );
 
+        if (exactRangeCount < exactStarts.length) {
+          exactStarts[exactRangeCount] = entry.localHeaderOffset;
+          exactEnds[exactRangeCount] = res.actualLocalEnd;
+          exactRangeCount++;
+        }
+
         remainingBudget -= res.uncompressedSize;
         bytesProcessed += res.uncompressedSize;
         filesProcessed++;
@@ -2821,12 +2903,6 @@ async function extractAndVerifyZipToStaging(
           }
           if (entry.name === "git/project.bundle") hasGitBundle = true;
 
-          // Embedded external datasets that weren't also already reachable CAS objects aren't listed as cas-object in inventory.
-          const isExclusiveEmbeddedCas = casMatch && embeddedCasDigests.has(casMatch[2]);
-          if (isExclusiveEmbeddedCas) {
-            embeddedCasPayloadCount++;
-            embeddedCasPayloadBytes += res.uncompressedSize;
-          }
           actualPayloadCount++;
           actualPayloadBytes += res.uncompressedSize;
           actualInventoryAcc = addMultisetHash(
@@ -2840,6 +2916,27 @@ async function extractAndVerifyZipToStaging(
         }
       } finally {
         await outFh?.close();
+      }
+    }
+
+    // 5b. Verify exact non-overlapping local entry ranges (accounting for actual LFH extraLen & Data Descriptors).
+    if (exactRangeCount > 1) {
+      const rangeOrder = new Int32Array(exactRangeCount);
+      for (let i = 0; i < exactRangeCount; i++) rangeOrder[i] = i;
+      rangeOrder.sort((a, b) => {
+        if (exactStarts[a] !== exactStarts[b]) return exactStarts[a] < exactStarts[b] ? -1 : 1;
+        if (exactEnds[a] !== exactEnds[b]) return exactEnds[a] < exactEnds[b] ? -1 : 1;
+        return 0;
+      });
+      for (let i = 1; i < exactRangeCount; i++) {
+        const prev = rangeOrder[i - 1];
+        const curr = rangeOrder[i];
+        if (exactEnds[prev] > exactStarts[curr]) {
+          throw new ServiceError(
+            "CORRUPT_STORE",
+            "Archive contains overlapping local entry ranges (including LFH extra fields or Data Descriptors)",
+          );
+        }
       }
     }
 
@@ -2861,33 +2958,17 @@ async function extractAndVerifyZipToStaging(
       }
     }
 
-    // Account for embedded external datasets whose CAS objects were stored in `objects/sha256/...`
-    // while inventory recorded them under `external-data-embedded` (and possibly also `cas-object` if referenced directly).
-    if (actualPayloadCount !== physicalInventoryCount || actualInventoryAcc !== inventoryAcc) {
-      // Check if the exact delta is exclusively the embedded external CAS objects not already in `cas-object`.
-      let adjustedInvAcc = inventoryAcc;
-      let adjustedInvCount = physicalInventoryCount;
-      let adjustedInvBytes = physicalInventoryBytes;
-      const addedCas = new Set<string>();
-      for (const emb of embeddedExternalEntries) {
-        if (addedCas.has(emb.casPath)) continue;
-        addedCas.add(emb.casPath);
-        adjustedInvCount++;
-        adjustedInvBytes += BigInt(emb.bytes);
-        adjustedInvAcc = addMultisetHash(adjustedInvAcc, `${emb.casPath}\0${emb.digest}\0${emb.bytes}`);
-      }
-      const exactWithEmbedded =
-        actualPayloadCount === adjustedInvCount &&
-        actualPayloadBytes === adjustedInvBytes &&
-        actualInventoryAcc === adjustedInvAcc;
-      if (!exactWithEmbedded) {
-        throw new ServiceError(
-          "CORRUPT_STORE",
-          `Physical payload entries (${actualPayloadCount}, embedded=${embeddedCasPayloadCount}) do not match inventory.ndjson (${physicalInventoryCount}); extra or missing files detected`,
-        );
-      }
+    // Strict 1-to-1 physical payload correspondence with `inventory.ndjson` (zero extra or missing files).
+    if (
+      actualPayloadCount !== physicalInventoryCount ||
+      actualPayloadBytes !== physicalInventoryBytes ||
+      actualInventoryAcc !== inventoryAcc
+    ) {
+      throw new ServiceError(
+        "CORRUPT_STORE",
+        `Physical payload entries (${actualPayloadCount}) do not match inventory.ndjson (${physicalInventoryCount}); extra or missing files detected`,
+      );
     }
-    void embeddedCasPayloadBytes;
 
     // 8. Isolated replay & SQLite rebuild in staging (never trusts or runs external code).
     emitProgress("replaying", totalBytes, totalFiles, manifest.projectId);
