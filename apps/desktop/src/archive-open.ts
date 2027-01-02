@@ -61,20 +61,24 @@ export async function validateArchiveFile(
 
   let stat: fs.Stats;
   try {
-    stat = await fs.promises.stat(resolved);
+    stat = await fs.promises.lstat(resolved);
   } catch {
     return { ok: false, reason: "not-found" };
   }
-  if (!stat.isFile() || stat.size <= 0) return { ok: false, reason: "not-file" };
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size <= 0) return { ok: false, reason: "not-file" };
 
   let handle: fs.promises.FileHandle;
   try {
-    handle = await fs.promises.open(resolved, "r");
+    handle = await fs.promises.open(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   } catch {
     return { ok: false, reason: "not-found" };
   }
   try {
-    const header = Buffer.alloc(Math.min(64, stat.size));
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile() || fdStat.size <= 0 || (stat.ino !== 0 && fdStat.ino !== stat.ino)) {
+      return { ok: false, reason: "not-file" };
+    }
+    const header = Buffer.alloc(Math.min(64, fdStat.size));
     const { bytesRead } = await handle.read(header, 0, header.length, 0);
     if (bytesRead >= 4 && header[0] === 0x50 && header[1] === 0x4b && (header[2] === 0x03 || header[2] === 0x05)) {
       const validZipSig = (header[2] === 0x03 && header[3] === 0x04) || (header[2] === 0x05 && header[3] === 0x06);

@@ -684,8 +684,13 @@ ipcMain.handle("desktop:transfer-start", (event, raw: unknown) => {
       rpcParams.localDestPath = chosen.filePath;
     }
     const progress = await withLocalHostIpc(client => client.request("project.transfer.start", rpcParams));
-    if (destKind && params.destHandleId) transferHandles.consume(params.destHandleId, destKind);
-    if (typeof params.handleId === "string" && params.handleId) transferHandles.consume(params.handleId, "open");
+    const isVerifyOnly = params.verifyOnly === true || params.onProjectIdConflict === "inspect-only";
+    if (destKind && params.destHandleId && (!isVerifyOnly || destKind === "save")) {
+      transferHandles.consume(params.destHandleId, destKind);
+    }
+    if (!isVerifyOnly && typeof params.handleId === "string" && params.handleId) {
+      transferHandles.consume(params.handleId, "open");
+    }
     return progress;
   });
 });
