@@ -3,9 +3,13 @@ import path from "node:path";
 import { digest, canonical } from "../../contracts/src/index.ts";
 import { nativeProfile, runNativeCells, registerNative } from "./native-cells.ts";
 
+const INSTALLED_TOP_DIRS = new Set(["R", "Meta", "help", "html", "data", "doc"]);
+const INSTALLED_ROOT_FILE = /^(DESCRIPTION|NAMESPACE|INDEX|MD5|CITATION|LICENSE(\.md)?|NEWS(\.md)?|README(\.md)?)$/;
+const FORBIDDEN_BINARY_EXT = /\.(?:so|dll|dylib|exe|bat|cmd|sh|o|a|obj|lib|pyd|wasm)(?:\.\d+)*$/i;
+
 // The pure-R profile has no compiler or network. Keep build input and installed
-// files bounded, and copy only ordinary files after the sandbox has exited.
-async function files(root: string, signal?: AbortSignal, copy?: string) {
+// files bounded, and copy only ordinary pure-R files after the sandbox has exited.
+export async function collectPureRFiles(root: string, signal?: AbortSignal, copy?: string) {
   const inventory: { file: string; sha256: string }[] = [];
   const input: string[] = [];
   let description = "",
@@ -29,6 +33,8 @@ async function files(root: string, signal?: AbortSignal, copy?: string) {
       if (stat.isDirectory()) {
         if (!copy && (relative || !["R", "man", "data"].includes(name)))
           throw Error("Only pure R sources with R, man and data directories are supported");
+        if (copy && !relative && !INSTALLED_TOP_DIRS.has(name))
+          throw Error("Unsupported installed R package directory: " + name);
         if (copy) await fs.mkdir(path.join(copy, file));
         await visit(file);
         continue;
@@ -36,6 +42,10 @@ async function files(root: string, signal?: AbortSignal, copy?: string) {
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > remaining) throw Error("Unsafe or oversized package file");
       if (!copy && !relative && !/^(DESCRIPTION|NAMESPACE|LICENSE(\.md)?|NEWS(\.md)?|README(\.md)?)$/.test(name))
         throw Error("Unsupported package root file");
+      if (copy && !relative && !INSTALLED_ROOT_FILE.test(name))
+        throw Error("Unsupported installed R package root file: " + name);
+      if (copy && FORBIDDEN_BINARY_EXT.test(name))
+        throw Error("Native binary file forbidden in pure R package output: " + file);
       const bytes = await fs.readFile(source);
       if ((remaining -= bytes.length) < 0) throw Error("Package too large");
       inventory.push({ file, sha256: digest(bytes) });
@@ -52,6 +62,7 @@ async function files(root: string, signal?: AbortSignal, copy?: string) {
     throw Error("Invalid R package metadata");
   return { name, version, inventory, input };
 }
+const files = collectPureRFiles;
 
 export async function prepareRSource(host: string, root: string, approved?: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
@@ -89,7 +100,6 @@ export async function prepareRSource(host: string, root: string, approved?: stri
       'args <- if (.Platform$OS.type=="windows") c("INSTALL",shQuote(opts)) else c("--vanilla","--no-echo","-e",shQuote("tools:::.install_packages()"),"--args",shQuote(paste0("nextArg",c("--no-staged-install","--no-test-load",opts),collapse="")))',
       "log <- system2(cmd,args,stdout=TRUE,stderr=TRUE)",
       'if (!is.null(attr(log,"status"))) stop(paste(log,collapse="\\n"))',
-      "library(" + JSON.stringify(name) + ",lib.loc=lib,character.only=TRUE)",
       'cat(tail(log,12),sep="\\n")',
     ].join("\n");
     let outputDigest: string | undefined;
@@ -130,6 +140,28 @@ export async function prepareRSource(host: string, root: string, approved?: stri
       packageName: name,
       receipt,
     });
+    if (!("id" in staged)) throw Error("Expected staged R profile");
+    // Smoke-test loading the package strictly against the read-only staged profile.
+    try {
+      const stagedProfile = await nativeProfile(host, "r", staged.id);
+      const smoke = await runNativeCells(
+        host,
+        "r",
+        stagedProfile.source,
+        stagedProfile.profile,
+        stagedProfile.program,
+        ["library(" + JSON.stringify(name) + ', character.only=TRUE); "ok"'],
+        signal,
+      );
+      if (smoke.rows[0]?.status !== "ok") throw Error("Pure R package smoke test failed");
+    } catch (err) {
+      await fs.rm(path.join(host, "toolchains", "r-kernel", "versions", staged.id), {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+      });
+      throw err;
+    }
     return { ...staged, receipt };
   } finally {
     await fs.rm(stage, { recursive: true, force: true, maxRetries: 5 });

@@ -63,9 +63,11 @@ function describe(project: Project, id: string, artifactId: string) {
     binding.target === m.attempt.inputRevision &&
     !project.staleExplanation("attempt:" + id);
   const summary = project.summary().attempts.find(r => r.id === id);
+  const latestRepro = summary?.reproducibilityVerifications?.at(-1);
   const sound =
     m.checks.every(c => c.passed || c.blocking === false) &&
     !summary?.verifications?.some(c => c.blocking && !c.passed) &&
+    (latestRepro === undefined || latestRepro.passed) &&
     ![...project.objections.values()].some(
       o => o.targetAttempt === id && o.severity === "blocking" && o.status === "open",
     );

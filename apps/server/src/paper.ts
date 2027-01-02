@@ -144,12 +144,12 @@ function status(project: Project, b: Binding, recorded = false) {
   if (!m || !bind) return "missing_source";
   const a = m.artifacts.find(x => x.artifactId === b.artifactId);
   if (!a || a.digest !== b.artifactDigest || fingerprint(m) !== b.manifestDigest) return "unresolved";
+  const attemptSummary = project.summary().attempts.find(r => r.id === b.attemptId);
+  const latestRepro = attemptSummary?.reproducibilityVerifications?.at(-1);
   if (
     m.checks.some(c => !c.passed && c.blocking !== false) ||
-    project
-      .summary()
-      .attempts.find(r => r.id === b.attemptId)
-      ?.verifications?.some(v => v.blocking && !v.passed) ||
+    attemptSummary?.verifications?.some(v => v.blocking && !v.passed) ||
+    (latestRepro !== undefined && !latestRepro.passed) ||
     [...project.objections.values()].some(
       o => o.targetAttempt === b.attemptId && o.severity === "blocking" && o.status === "open",
     )

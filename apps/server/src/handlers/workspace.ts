@@ -41,8 +41,13 @@ export function workspaceHandlers(host: WorkspaceHost) {
       "worktree.checkpoints": ({ projectId }) => checkpoints(host.requireProject(projectId).project),
       "worktree.apply": ({ projectId, requestId, ...selection }) =>
         applyWorktree({ ...host.requireProject(projectId), hostDir: host.hostDir }, selection, requestId),
-      "worktree.restore": ({ projectId, requestId, checkpointId }) =>
-        restoreCheckpoint({ ...host.requireProject(projectId), hostDir: host.hostDir }, checkpointId, requestId),
+      "worktree.restore": ({ projectId, requestId, checkpointId, preserveExternal }) =>
+        restoreCheckpoint(
+          { ...host.requireProject(projectId), hostDir: host.hostDir },
+          checkpointId,
+          requestId,
+          preserveExternal,
+        ),
       "worktree.diff": ({ projectId, worktreeId }) =>
         diffWorktree({ ...host.requireProject(projectId), hostDir: host.hostDir }, worktreeId),
       "worktree.preview": ({ projectId, includeNew, excludeTracked }) => {

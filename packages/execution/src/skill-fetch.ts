@@ -8,6 +8,34 @@ import { skillIdSchema } from "../../contracts/src/skills.ts";
 import { gitVersionProblem } from "./git.ts";
 
 const execute = promisify(execFile);
+const MAX_PACK_BYTES = 128 * 1024 * 1024;
+
+async function assertDirSizeBounded(root: string, limit: number, signal?: AbortSignal) {
+  let total = 0;
+  let entries = 0;
+  async function walk(dir: string) {
+    signal?.throwIfAborted();
+    let list;
+    try {
+      list = await fs.readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw err;
+    }
+    for (const e of list) {
+      if (++entries > 50_000) throw Error("Git object store exceeds entry limit");
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        await walk(full);
+      } else if (e.isFile()) {
+        total += (await fs.lstat(full)).size;
+        if (total > limit) throw Error("Git repository exceeds pack size limit");
+      }
+    }
+  }
+  await walk(root);
+}
+
 export function libraryRemote(value: string) {
   if (!value || /[\x00-\x1f\x7f]/.test(value) || value.length > 2048) throw Error("Invalid repository");
   if (path.isAbsolute(value) && !/^[/\\]{2}/.test(value)) return "file";
@@ -24,7 +52,8 @@ export function libraryRemote(value: string) {
   return url.protocol.slice(0, -1);
 }
 
-export async function fetchSkillFiles(stage: string, remote: string) {
+export async function fetchSkillFiles(stage: string, remote: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const transport = libraryRemote(remote);
   const env: NodeJS.ProcessEnv = {};
   for (const key of [
@@ -102,22 +131,27 @@ export async function fetchSkillFiles(stage: string, remote: string) {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
     }
+    await assertDirSizeBounded(path.join(remote, ".git", "objects"), MAX_PACK_BYTES, signal);
+    await assertDirSizeBounded(path.join(remote, "objects"), MAX_PACK_BYTES, signal);
   }
   const bare = path.join(stage, "repo");
   await fs.mkdir(bare);
   async function git(command: string[], maxBuffer = 4194304) {
+    signal?.throwIfAborted();
     try {
       return (
         await execute("git", [...args, ...command], {
           env,
           cwd: bare,
           timeout: 120000,
+          signal,
           windowsHide: true,
           encoding: "buffer",
           maxBuffer,
         })
       ).stdout;
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       throw Error("Library Git operation failed (" + command[0] + "). Check repository, server identity and access.");
     }
   }
@@ -125,6 +159,7 @@ export async function fetchSkillFiles(stage: string, remote: string) {
   if (problem) throw Error(problem);
   await git(["init", "--bare", "--template="]);
   await git(["fetch", "--no-tags", "--no-recurse-submodules", "--depth=1", "--", remote, "HEAD"]);
+  await assertDirSizeBounded(path.join(bare, "objects"), MAX_PACK_BYTES, signal);
   const commit = (await git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).toString().trim();
   if (!/^[a-f0-9]{40}$/.test(commit)) throw Error("Unsupported Git object ID");
   const tree = await git(["ls-tree", "-r", "-z", "-l", commit, "--", "skills/"]);

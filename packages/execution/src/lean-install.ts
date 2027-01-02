@@ -1,5 +1,6 @@
 import { resolveLeanRelease } from "./elan.ts";
 import { fileDigest, download, extract } from "./archives.ts";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { checkLeanFile } from "./lean.ts";
@@ -47,9 +48,13 @@ export async function installLean(hostDir: string, signal?: AbortSignal) {
   const existing = fs.existsSync(installed);
   const receipt = path.join(installed, "lake.sha256");
   if (existing && fs.existsSync(receipt)) {
-    if ((await fileDigest(path.join(installed, lake), signal)) !== fs.readFileSync(receipt, "utf8").trim())
-      throw Error("Lake executable digest mismatch");
-    return activate(installed, fs.readFileSync(path.join(installed, "lean.sha256"), "utf8").trim());
+    try {
+      if ((await fileDigest(path.join(installed, lake), signal)) === fs.readFileSync(receipt, "utf8").trim()) {
+        return await activate(installed, fs.readFileSync(path.join(installed, "lean.sha256"), "utf8").trim());
+      }
+    } catch {
+      // Corrupted or incomplete Lean directory: fall through to fresh verified archive rebuild.
+    }
   }
   if (!fs.existsSync(archive)) await download(url, archive, sha256, signal);
   if ((await fileDigest(archive, signal)) !== sha256) throw new Error("Lean archive digest mismatch");
@@ -59,22 +64,38 @@ export async function installLean(hostDir: string, signal?: AbortSignal) {
     const prefix = path.join(stage, folder);
     const executableSha256 = await fileDigest(path.join(prefix, exe), signal);
     const lakeDigest = await fileDigest(path.join(prefix, lake), signal);
-    // Upgrade an existing pre-Lake installation only against the verified release archive.
-    if (existing) {
-      if (
-        (await fileDigest(path.join(installed, lake), signal)) !== lakeDigest ||
-        fs.readFileSync(path.join(installed, "lean.sha256"), "utf8").trim() !== executableSha256
-      )
-        throw Error("Lean toolchain differs from release");
-      const result = await activate(installed, executableSha256);
-      fs.writeFileSync(receipt, lakeDigest, { flag: "wx" });
-      return result;
+    // Upgrade an existing pre-Lake installation if intact; otherwise replace corrupted installs atomically.
+    if (existing && !fs.existsSync(receipt)) {
+      try {
+        if (
+          (await fileDigest(path.join(installed, lake), signal)) === lakeDigest &&
+          fs.readFileSync(path.join(installed, "lean.sha256"), "utf8").trim() === executableSha256
+        ) {
+          const result = await activate(installed, executableSha256);
+          fs.writeFileSync(receipt, lakeDigest, { flag: "wx" });
+          return result;
+        }
+      } catch {
+        // Fall through to atomic replacement from verified archive.
+      }
     }
     fs.writeFileSync(path.join(prefix, "lake.sha256"), lakeDigest, { flag: "wx" });
     const result = await activate(prefix, executableSha256);
     fs.writeFileSync(path.join(prefix, "lean.sha256"), executableSha256, { flag: "wx" });
     signal?.throwIfAborted();
-    fs.renameSync(prefix, installed);
+    if (fs.existsSync(installed)) {
+      const backup = installed + ".broken-" + randomUUID();
+      fs.renameSync(installed, backup);
+      try {
+        fs.renameSync(prefix, installed);
+      } catch (err) {
+        fs.renameSync(backup, installed);
+        throw err;
+      }
+      await fs.promises.rm(backup, { recursive: true, force: true, maxRetries: 4 });
+    } else {
+      fs.renameSync(prefix, installed);
+    }
     return result;
   } finally {
     await fs.promises.rm(stage, { recursive: true, force: true, maxRetries: 4 });

@@ -992,7 +992,9 @@ export class HostServer {
         affectsPaperInbox(ev.type) ||
         ev.type === "ApprovalResolved" ||
         ev.type === "PlanProposed" ||
-        ev.type === "PlanDecided"
+        ev.type === "PlanDecided" ||
+        ev.type === "GraphScopeChanged" ||
+        ev.type === "GraphEdgeAdded"
       ) {
         this.broadcastInbox();
       } else if (ev.type === "ApprovalRequested") {

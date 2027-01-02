@@ -51,6 +51,7 @@ async function fixedPlan(engine: "python" | "lean4") {
 }
 export function environmentManager() {
   let pending: { projectId: string; directory: string; planDigest: string } | undefined;
+  const pendingResolve = new Map<string, { lock?: Awaited<ReturnType<typeof readRLock>>; planDigest: string }>();
   const jobs = new Map<string, { key: string; controller: AbortController; done: Promise<void> }>();
   const run = async (
     host: string,
@@ -150,13 +151,32 @@ export function environmentManager() {
         case "plan": {
           if (action.kind === "renv" && (engine !== "r" || !action.file))
             throw new ServiceError("INVALID_REQUEST", "Select renv.lock for R");
+          const lock = action.kind === "renv" ? await readRLock(action.file!) : undefined;
           const plan =
-            action.kind === "renv"
-              ? await prepareR(host, undefined, signal, await readRLock(action.file!))
-              : await prepare(host, undefined, signal);
+            engine === "r" ? await prepareR(host, undefined, signal, lock) : await prepare(host, undefined, signal);
           signal.throwIfAborted();
           if (!("platform" in plan)) throw Error("Expected plan");
           const { bavail, bsize } = await statfs(host);
+          if ("resolveOnly" in plan) {
+            pendingResolve.set(projectId, { lock, planDigest: plan.planDigest });
+            return {
+              kind: "plan",
+              resolveOnly: true,
+              availableBytes: bavail * bsize,
+              estimatedBytes: 3 * 1024 ** 3,
+              sources: [
+                plan.managerUrl + " · " + plan.managerDigest,
+                plan.channel,
+                ...(plan.lock
+                  ? ["renv.lock · " + plan.lock.sha256, ...plan.lock.pins.map(p => p.name + " = " + p.version)]
+                  : []),
+              ],
+              planDigest: plan.planDigest,
+              platform: plan.platform,
+              archive: "micromamba " + plan.release,
+              packages: plan.specs,
+            };
+          }
           // Peak allowance includes temporary copies. Windows reference profiles
           // measured ~918 MB for R and ~1152 MB for Julia before staging.
           const estimatedBytes = "bytes" in plan ? plan.bytes * 7 : 3 * 1024 ** 3;
@@ -180,6 +200,33 @@ export function environmentManager() {
             packages: plan.packages.map(
               p => p.name + " " + p.version + " · " + ("sha256" in p ? p.url + " · " + p.sha256 : (p.tree ?? "stdlib")),
             ),
+          };
+        }
+        case "resolve": {
+          if (engine !== "r") throw new ServiceError("INVALID_REQUEST", "Select R to resolve conda-forge packages");
+          const entry = pendingResolve.get(projectId);
+          if (!entry || entry.planDigest !== action.planDigest)
+            throw new ServiceError("CONFIG_CONFLICT", "Review the R resolution plan first");
+          pendingResolve.delete(projectId);
+          const plan = await prepareR(host, undefined, signal, entry.lock, action.planDigest);
+          signal.throwIfAborted();
+          if (!("bytes" in plan)) throw Error("Expected resolved R archive plan");
+          const { bavail, bsize } = await statfs(host);
+          return {
+            kind: "plan",
+            availableBytes: bavail * bsize,
+            estimatedBytes: plan.bytes * 7,
+            sources: [
+              "micromamba " + plan.release + " · " + plan.managerDigest,
+              "https://conda.anaconda.org/conda-forge",
+              ...(plan.lock
+                ? ["renv.lock · " + plan.lock.sha256, ...plan.lock.pins.map(p => p.name + " = " + p.version)]
+                : []),
+            ],
+            planDigest: plan.planDigest,
+            platform: plan.platform,
+            bytes: plan.bytes,
+            packages: plan.packages.map(p => p.name + " " + p.version + " · " + p.url + " · " + p.sha256),
           };
         }
         case "install": {

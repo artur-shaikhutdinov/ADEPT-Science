@@ -156,9 +156,11 @@ export function NotebookEnvironmentManager({
           <button
             onClick={() =>
               void send(
-                reply.mathlib
-                  ? { kind: "mathlib", planDigest: reply.planDigest }
-                  : { kind: "install", planDigest: reply.planDigest },
+                reply.resolveOnly
+                  ? { kind: "resolve", planDigest: reply.planDigest }
+                  : reply.mathlib
+                    ? { kind: "mathlib", planDigest: reply.planDigest }
+                    : { kind: "install", planDigest: reply.planDigest },
               )
             }
           >

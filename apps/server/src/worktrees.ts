@@ -1,7 +1,8 @@
 import path from "node:path";
 import { applyLines, differences } from "./hunks.ts";
-import { open, lstat, realpath, mkdir, unlink, chmod, rename, link } from "node:fs/promises";
+import { open, lstat, realpath, mkdir, unlink, chmod, rename, link, copyFile, constants } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { reconcileApply, type ApplyIntent, type WorktreeObservation } from "../../../packages/execution/src/index.ts";
 import {
   type WorktreeRemoval,
   worktreeRemovalSchema,
@@ -321,7 +322,18 @@ export async function replaceFile(
     if (process.platform !== "win32") await chmod(tmp, next.executable ? 0o755 : 0o644);
     await verify();
     if (expected.digest) await rename(tmp, dest);
-    else await link(tmp, dest);
+    else {
+      try {
+        await link(tmp, dest);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP" || code === "EOPNOTSUPP") {
+          await copyFile(tmp, dest, constants.COPYFILE_EXCL);
+        } else {
+          throw err;
+        }
+      }
+    }
   } finally {
     await unlink(tmp).catch(e => {
       if (e.code !== "ENOENT") throw e;
@@ -339,24 +351,46 @@ function receipt(
   return { eventId, checkpointId, status };
 }
 
+const fileToken = (c: Contents) => (c.digest === null ? null : c.digest + ":" + (c.executable ? "x" : "-"));
+
 async function inspectCheckpoint(ctx: WorktreeContext, checkpointId: string) {
-  const intent = ctx.project.events.find(e => e.eventId === checkpointId && e.type === "WorktreeApplyRequested");
-  if (!intent) conflict("Missing worktree checkpoint");
-  const data = applyCheckpointSchema.parse(intent.data);
-  const { primary } = await managedDirectory(ctx, data.worktreeId);
+  if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
+  ctx.project.assertHealthy();
+  const intentEvent = ctx.project.events.find(e => e.eventId === checkpointId && e.type === "WorktreeApplyRequested");
+  if (!intentEvent) conflict("Missing worktree checkpoint");
+  const data = applyCheckpointSchema.parse(intentEvent.data);
+  const primary = await realpath(ctx.root);
   const state = await observe(await createAsyncGitRunner(primary, { sandbox: "off" }));
-  if (data.head !== state.head || data.indexDigest !== state.indexDigest) conflict("HEAD or index has changed");
-  const applied = [];
+  const beforeFiles = new Map<string, string | null>();
+  const afterFiles = new Map<string, string | null>();
+  const currentFiles = new Map<string, string | null>();
+  const applied: ApplyCheckpoint["files"] = [];
+  const external: ApplyCheckpoint["files"] = [];
   for (const file of data.files) {
+    const before = { digest: file.primary, executable: file.primaryExecutable };
+    const after = { digest: file.experiment, executable: file.experimentExecutable };
     const now = await fingerprint(primary, file.path);
-    if (equal(now, { digest: file.experiment, executable: file.experimentExecutable })) applied.push(file);
-    else if (!equal(now, { digest: file.primary, executable: file.primaryExecutable }))
-      conflict("External edit: " + file.path);
+    beforeFiles.set(file.path, fileToken(before));
+    afterFiles.set(file.path, fileToken(after));
+    currentFiles.set(file.path, fileToken(now));
+    if (equal(now, after)) applied.push(file);
+    else if (!equal(now, before)) external.push(file);
   }
-  return { data, applied, primary };
+  const intent: ApplyIntent = {
+    before: { head: data.head, indexDigest: data.indexDigest, files: beforeFiles },
+    after: afterFiles,
+  };
+  const current: WorktreeObservation = { head: state.head, indexDigest: state.indexDigest, files: currentFiles };
+  const recovery = reconcileApply(intent, current);
+  return { data, applied, external, primary, recovery };
 }
 
-export async function restoreCheckpoint(ctx: WorktreeContext, checkpointId: string, requestId: string) {
+export async function restoreCheckpoint(
+  ctx: WorktreeContext,
+  checkpointId: string,
+  requestId: string,
+  preserveExternal = false,
+) {
   const { project } = ctx;
   if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
   if (project.hasRequest(requestId)) return receipt(project, checkpointId, "restored", requestId);
@@ -370,9 +404,34 @@ export async function restoreCheckpoint(ctx: WorktreeContext, checkpointId: stri
       )
     )
       conflict("Already restored");
-    const { applied, primary } = await inspectCheckpoint(ctx, checkpointId);
+    const { applied, primary, recovery } = await inspectCheckpoint(ctx, checkpointId);
+    if (recovery.state === "conflict" && (recovery.reason === "head" || recovery.reason === "index")) {
+      throw new ServiceError("CONFIG_CONFLICT", "HEAD or index has changed", {
+        checkpointId,
+        reason: recovery.reason,
+      });
+    }
+    if (recovery.state === "conflict" && recovery.reason === "files") {
+      if (!preserveExternal) {
+        throw new ServiceError("CONFIG_CONFLICT", "External edit: " + recovery.paths.join(", "), {
+          checkpointId,
+          reason: "files",
+          externalPaths: recovery.paths,
+          rollbackPaths: applied.map(f => f.path),
+        });
+      }
+      for (const file of applied) await replaceFile(project, primary, file, true);
+      const after = await inspectCheckpoint(ctx, checkpointId);
+      if (after.applied.length || (after.recovery.state === "conflict" && after.recovery.reason !== "files"))
+        conflict("Restore incomplete");
+      return receipt(project, checkpointId, "restored", requestId);
+    }
+    if (recovery.state === "unchanged") {
+      return receipt(project, checkpointId, "restored", requestId);
+    }
     for (const file of applied) await replaceFile(project, primary, file, true);
-    if ((await inspectCheckpoint(ctx, checkpointId)).applied.length) conflict("Restore incomplete");
+    const after = await inspectCheckpoint(ctx, checkpointId);
+    if (after.recovery.state !== "unchanged") conflict("Restore incomplete");
     return receipt(project, checkpointId, "restored", requestId);
   } finally {
     creating.delete(project);
@@ -402,8 +461,8 @@ export async function applyWorktree(
         e => e.type === "WorktreeApplyDecided" && e.data.checkpointId === prior.eventId,
       );
       if (settled) return { ...applyDecisionSchema.parse(settled.data), eventId: settled.eventId };
-      const { data, applied } = await inspectCheckpoint(ctx, prior.eventId);
-      if (applied.length !== data.files.length) conflict("Interrupted apply. Review checkpoint " + prior.eventId);
+      const { recovery } = await inspectCheckpoint(ctx, prior.eventId);
+      if (recovery.state !== "applied") conflict("Interrupted apply. Review checkpoint " + prior.eventId);
       return receipt(project, prior.eventId, "applied", randomUUID());
     }
     if (checkpoints(project).some(c => c.status === "pending"))
@@ -456,8 +515,7 @@ export async function applyWorktree(
     const checkpoint = project.commit({ type: "WorktreeApplyRequested", requestId, data });
     try {
       for (const file of files) await replaceFile(project, primary, file, false);
-      if ((await inspectCheckpoint(ctx, checkpoint.eventId)).applied.length !== files.length)
-        conflict("Incomplete apply");
+      if ((await inspectCheckpoint(ctx, checkpoint.eventId)).recovery.state !== "applied") conflict("Incomplete apply");
     } catch (error) {
       throw new ServiceError("CONFIG_CONFLICT", "Inspect checkpoint " + checkpoint.eventId, {
         checkpointId: checkpoint.eventId,

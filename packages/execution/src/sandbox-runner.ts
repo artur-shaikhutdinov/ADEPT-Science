@@ -120,6 +120,7 @@ export function executeSandboxedOnce<T extends ScriptRuntime | "lean" | "julia" 
   grant: SandboxGrant,
   signal?: AbortSignal,
   observeStdout?: (bytes: Buffer) => void,
+  streaming?: { liveMode?: boolean; onResetTimer?: (reset: () => void) => void },
 ) {
   signal?.throwIfAborted();
   return new Promise<Omit<SandboxedScriptRunResult, "runtimeInfo"> & { runtimeInfo: typeof spec.runtimeInfo }>(
@@ -187,12 +188,26 @@ export function executeSandboxedOnce<T extends ScriptRuntime | "lean" | "julia" 
         : null;
 
       signal?.addEventListener("abort", killTree, { once: true });
-      const timer = setTimeout(() => {
+      let timer = setTimeout(() => {
         timedOut = true;
         killTree();
       }, grant.timeoutMs);
+      if (streaming?.onResetTimer) {
+        streaming.onResetTimer(() => {
+          if (settled) return;
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            timedOut = true;
+            killTree();
+          }, grant.timeoutMs);
+        });
+      }
 
       const onChunk = (target: Buffer[], chunk: Buffer) => {
+        if (streaming?.liveMode && target === stdoutChunks) {
+          observeStdout?.(chunk);
+          return;
+        }
         if (outputLimitExceeded) return;
         totalBytes += chunk.length;
         if (totalBytes > grant.maxOutputBytes) {

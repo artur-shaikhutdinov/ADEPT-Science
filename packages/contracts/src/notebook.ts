@@ -14,6 +14,7 @@ export const environmentCommand = z.strictObject({
     z.strictObject({ kind: z.literal("build"), planDigest: checksum }),
     z.strictObject({ kind: z.literal("versions") }),
     z.strictObject({ kind: z.literal("plan") }),
+    z.strictObject({ kind: z.literal("resolve"), planDigest: checksum }),
     z.strictObject({ kind: z.literal("install"), planDigest: checksum }),
     z.strictObject({ kind: z.literal("diff"), id: profileId }),
     z.strictObject({ kind: z.literal("activate"), id: profileId, reviewDigest: checksum }),
@@ -35,6 +36,7 @@ export type EnvironmentReply =
   | {
       kind: "plan";
       mathlib?: true;
+      resolveOnly?: true;
       planDigest: string;
       platform: string;
       packages: string[];

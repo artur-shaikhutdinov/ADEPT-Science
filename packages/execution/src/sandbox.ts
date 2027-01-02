@@ -125,6 +125,11 @@ export function prepareLeanSandbox(opts: RuntimeOptions, exe: string, version: s
   return prepareRuntime({ ...opts, runtime: "lean" as const }, { exe, version, baseArgs: ["--json", "-j1"] });
 }
 
+export function prepareLeanAuditSandbox(opts: RuntimeOptions, exe: string, version: string) {
+  if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw new Error("Lean requires isolation");
+  return prepareRuntime({ ...opts, runtime: "lean" as const }, { exe, version, baseArgs: ["-j1", "--run"] });
+}
+
 export function prepareLakeSandbox(opts: RuntimeOptions, exe: string, version: string, windowsCompiler?: string) {
   if (!opts.grant.requireOsSandbox || opts.grant.network !== "deny") throw Error("Lake requires isolation");
   return prepareRuntime(

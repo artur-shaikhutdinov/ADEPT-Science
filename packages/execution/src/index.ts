@@ -60,3 +60,4 @@ export {
   type SandboxedScriptRunResult,
 } from "./sandbox-runner.ts";
 export { isProcessAlive, ScriptSupervisor } from "./supervisor.ts";
+export { reconcileApply, type ApplyIntent, type ApplyRecovery, type WorktreeObservation } from "./worktree-recovery.ts";
