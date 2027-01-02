@@ -49,7 +49,10 @@ partial def collectAxioms (env : Environment) (c : Name) (visited : NameSet) (ax
 def main (args : List String) : IO Unit := do
   let [thmStr, nonce] := args | throw <| IO.userError "bad args"
   let some dir ← IO.getEnv "ADEPT_INPUT_DIR" | throw <| IO.userError "missing input dir"
-  initSearchPath (← findSysroot)
+  let app ← IO.appPath
+  let some binDir := app.parent | throw <| IO.userError "missing bin dir"
+  let some sysroot := binDir.parent | throw <| IO.userError "missing sysroot"
+  initSearchPath sysroot
   searchPathRef.modify (System.FilePath.mk dir :: ·)
   let env : Environment ← importModules #[{ module := Name.mkSimple "UserProof" }] {}
   let thm : Name := parseName thmStr
