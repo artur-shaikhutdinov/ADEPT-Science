@@ -118,6 +118,48 @@ export async function nativeEnvironment(host: string, engine: Engine): Promise<N
   }
 }
 
+async function assertSymlinkContained(rootReal: string, entryPath: string) {
+  let cur = entryPath;
+  for (let hop = 0; hop < 16; hop++) {
+    const link = await fs.readlink(cur);
+    if (path.isAbsolute(link)) throw Error("External link in kernel");
+    const parentReal = await fs.realpath(path.dirname(cur));
+    if (parentReal !== rootReal && !isInside(rootReal, parentReal)) throw Error("External link in kernel");
+    const next = path.resolve(parentReal, link);
+    if (next !== rootReal && !isInside(rootReal, next)) throw Error("External link in kernel");
+    let st;
+    try {
+      st = await fs.lstat(next);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+        // Dangling relative symlink (common in conda-forge R trees): verify deepest existing ancestor stays inside rootReal.
+        let anc = path.dirname(next);
+        while (anc !== rootReal && isInside(rootReal, anc)) {
+          try {
+            const ancReal = await fs.realpath(anc);
+            if (ancReal !== rootReal && !isInside(rootReal, ancReal)) throw Error("External link in kernel");
+            return;
+          } catch (ae) {
+            if ((ae as NodeJS.ErrnoException).code !== "ENOENT") throw ae;
+            const up = path.dirname(anc);
+            if (up === anc) break;
+            anc = up;
+          }
+        }
+        return;
+      }
+      throw e;
+    }
+    if (!st.isSymbolicLink()) {
+      const targetReal = await fs.realpath(next);
+      if (targetReal !== rootReal && !isInside(rootReal, targetReal)) throw Error("External link in kernel");
+      return;
+    }
+    cur = next;
+  }
+  throw Error("External link in kernel");
+}
+
 // Hash the actual staged bytes in deterministic order. No junctions or user-provided entry points.
 export async function stageKernelTree(
   from: string,
@@ -147,8 +189,7 @@ export async function stageKernelTree(
         const link = await fs.readlink(entryPath);
         const dest = path.resolve(path.dirname(entryPath), link);
         if (path.isAbsolute(link) || !dest.startsWith(from + path.sep)) throw Error("External link in kernel");
-        const targetReal = await fs.realpath(entryPath);
-        if (targetReal !== rootReal && !isInside(rootReal, targetReal)) throw Error("External link in kernel");
+        await assertSymlinkContained(rootReal, entryPath);
         if (to) await fs.symlink(link, out);
         sum.update(JSON.stringify([name, "link", link]));
       } else throw Error("Unsupported kernel file");

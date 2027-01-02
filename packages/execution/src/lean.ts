@@ -11,7 +11,9 @@ const allowed = new Set(["propext", "Classical.choice", "Quot.sound"]);
 const name = /^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*$/;
 type Message = { severity: string; data: string; pos: { line: number; column: number }; kind?: string };
 
-const oleanAuditDriver = String.raw`import Lean
+const oleanAuditDriver = String.raw`import Lean.Environment
+import Lean.Data.Json
+import Lean.Util.Path
 open Lean
 
 def parseName (s : String) : Name :=
