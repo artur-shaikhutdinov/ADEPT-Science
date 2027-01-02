@@ -204,6 +204,7 @@ async function compileLean(
     });
     const source = opts.source.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n") + "\n";
     const entrypointLogical = opts.emitOlean ? "UserProof.lean" : "Proof.lean";
+    const inputDir = process.platform === "linux" ? "/work/in" : attemptIn;
     fs.writeFileSync(path.join(attemptIn, entrypointLogical), source);
     const spec = prepareLeanSandbox(
       {
@@ -213,7 +214,7 @@ async function compileLean(
         attemptTmp,
         entrypointLogical,
         grant,
-        scriptArgs: opts.emitOlean ? ["-o", "UserProof.olean"] : [],
+        scriptArgs: opts.emitOlean ? ["-R", inputDir, "-o", "UserProof.olean"] : [],
       },
       exe,
       installation.version,
@@ -278,6 +279,7 @@ export async function checkLeanFile(
   });
   const auditDir = fs.mkdtempSync(path.join(opts.stagingRoot, "lean-audit-"));
   let audit: ReturnType<typeof parseLeanOleanAudit> = null;
+  let auditFailure: string | undefined;
   try {
     const [auditIn, auditOut, auditTmp] = ["in", "out", "tmp"].map(x => {
       const p = path.join(auditDir, x);
@@ -304,12 +306,18 @@ export async function checkLeanFile(
     const auditErr = sandboxedRunError(auditRes);
     if (!auditErr) {
       audit = parseLeanOleanAudit(auditRes.stdout.toString("utf8"), opts.theorem, nonce, sorryCount);
+    } else {
+      const detail = (auditRes.stderr.toString("utf8") || auditRes.stdout.toString("utf8"))
+        .replaceAll(auditDir, "<stage>")
+        .replaceAll(opts.stagingRoot, "<host>")
+        .slice(-400);
+      auditFailure = auditErr + (detail ? ": " + detail : "");
     }
   } finally {
     cleanupDirectory(auditDir);
   }
   const status = !audit || audit.unapprovedAxioms.length || audit.sorryCount ? "blocked" : "verified";
-  return { ...result, status, theorem: opts.theorem, audit };
+  return { ...result, ...(auditFailure ? { error: auditFailure } : {}), status, theorem: opts.theorem, audit };
 }
 
 // Compile the explicit selection once. Positions in the combined source are
