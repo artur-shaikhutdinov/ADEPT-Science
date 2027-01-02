@@ -84,6 +84,7 @@ type PersistedTransferReceipt = {
   projectId?: string;
   verifyOnly: boolean;
   onProjectIdConflict?: "fail" | "inspect-only" | "close-existing";
+  requestedDestKey?: string;
   state: TransferOperationState;
   phase: TransferPhase;
   committed: boolean;
@@ -850,17 +851,30 @@ export class TransferCoordinator {
 
     const verifyOnly = params.verifyOnly === true;
     const conflictPolicy = params.onProjectIdConflict ?? "fail";
+    const normalizeDest = (p: string) => {
+      const resolved = path.resolve(p);
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    };
+    const requestedDestKey = params.localDestPath
+      ? `path:${normalizeDest(params.localDestPath)}`
+      : params.destHandleId
+        ? `handle:${params.destHandleId}`
+        : "plan-default";
 
     // Idempotent requestId check across active, recent, and crash-recovered receipts (Doc 51 §5.4).
     const priorOpId = this.requestIdToOpId.get(params.requestId);
     if (priorOpId) {
       const prior = this.receipts.get(priorOpId);
       if (prior) {
+        const priorDestKey =
+          prior.requestedDestKey ?? (prior.destPath ? `path:${normalizeDest(prior.destPath)}` : "plan-default");
+        const expectedVerifyOnly = verifyOnly || (prior.direction === "import" && conflictPolicy === "inspect-only");
         const samePlan =
           prior.planId === params.planId &&
           prior.planDigest === params.planDigest &&
-          prior.verifyOnly === verifyOnly &&
-          (prior.onProjectIdConflict ?? "fail") === conflictPolicy;
+          prior.verifyOnly === expectedVerifyOnly &&
+          (prior.onProjectIdConflict ?? "fail") === conflictPolicy &&
+          priorDestKey === requestedDestKey;
         if (!samePlan) {
           throw new ServiceError("REQUEST_ID_REUSED", "requestId was already used for a different transfer plan");
         }
@@ -1000,6 +1014,7 @@ export class TransferCoordinator {
       projectId: planned.plan.projectId,
       verifyOnly: effectiveVerifyOnly,
       onProjectIdConflict: conflictPolicy,
+      requestedDestKey,
       state: "running",
       phase: initialProgress.phase,
       committed: false,

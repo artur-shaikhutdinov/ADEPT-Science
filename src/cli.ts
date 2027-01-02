@@ -870,17 +870,34 @@ async function runCommand(cmd: string, args: string[]) {
         }
         const opened = await openProject(client, positional[0]);
         const verified = await client.request("journal.verify", {}, { projectId: opened.projectId });
+        const projectsList = await client.request("host.projects.list");
+        const entry = projectsList.projects.find(p => p.projectId === opened.projectId);
+        const readOnly = entry?.readOnly === true;
+        const readOnlyReason = entry?.readOnlyReason;
+        if (readOnly && readOnlyReason === "EXTERNAL_DATA_MISSING") {
+          cliExitCodeOverride = CLI_EXIT_RESTRICTED;
+        }
         return jsonFlag
           ? {
               ...verified,
               version: 1,
-              code: "OK",
+              code: readOnly ? (readOnlyReason ?? "EXTERNAL_DATA_MISSING") : "OK",
+              readOnly,
+              ...(readOnly && readOnlyReason ? { readOnlyReason } : {}),
               counts: {
                 objectsVerified: verified.objectsVerified,
                 totalBytes: verified.totalBytes,
                 replayedIntoIndex: verified.replayedIntoIndex,
               },
-              warnings: [],
+              warnings: readOnly
+                ? [
+                    {
+                      code: "EXTERNAL_DATA_MISSING",
+                      severity: "warning",
+                      message: "Project has missing external dataset links and is locked read-only",
+                    },
+                  ]
+                : [],
             }
           : verified;
       }

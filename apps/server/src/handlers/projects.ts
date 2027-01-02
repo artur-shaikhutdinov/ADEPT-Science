@@ -29,7 +29,7 @@ import {
 } from "../../../../packages/contracts/src/index.ts";
 import { assertFullPath } from "../../../../packages/execution/src/index.ts";
 import { moveSnapshot } from "../data.ts";
-import { getProjectReadOnlyState } from "../dataLinks.ts";
+import { getProjectReadOnlyState, refreshProjectReadOnlyState } from "../dataLinks.ts";
 import type { TransferCoordinator } from "../project-transfer.ts";
 import {
   subscribeAfterAnswer,
@@ -265,7 +265,11 @@ export function projectsHandlers(host: ProjectsHost) {
       },
       "journal.verify": ({ projectId }) => {
         const rt = host.requireProject(projectId);
-        return rt.project.verify();
+        const verified = rt.project.verify();
+        // Verify embedded external CAS integrity (CORRUPT_STORE priority over EXTERNAL_DATA_MISSING)
+        // and refresh read-only lock state if external files changed or disappeared on disk.
+        refreshProjectReadOnlyState(rt.project);
+        return verified;
       },
       "journal.unsubscribe": unsubscribe,
 
