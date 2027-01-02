@@ -1276,11 +1276,11 @@ export class HostServer {
 
   async closeProject(projectIdOrRoot: string) {
     const rt = this.requireProject(projectIdOrRoot);
-    if (isBusy(rt) || this.transfers.hasActiveTransfer(rt.projectId)) {
-      throw new ServiceError(
-        "ATTEMPT_ACTIVE",
-        "Active runs, transfers, or harness turns must finish or be cancelled first",
-      );
+    if (isBusy(rt)) {
+      throw new ServiceError("ATTEMPT_ACTIVE", "Active runs or harness turns must finish or be cancelled first");
+    }
+    if (this.transfers.hasActiveTransfer(rt.projectId)) {
+      throw new ServiceError("ATTEMPT_ACTIVE", "Active project transfers must finish or be cancelled first");
     }
     // Detach synchronously before awaiting harness.closeAll() so concurrent RPCs
     // cannot start new work on a project that is being closed.
