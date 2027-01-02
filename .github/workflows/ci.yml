@@ -326,6 +326,13 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Linux'
         run: node test/ux01-sample-progress.ts
 
+      - name: V-06.5 Portable project archives (Linux)
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
+        run: xvfb-run -a node test/v065-acceptance.ts
+      - name: V-06.5 Portable project archives (Windows/macOS)
+        if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Linux'
+        run: node test/v065-acceptance.ts
+
       - name: Package desktop app (on-demand)
         if: steps.changes.outputs.docs_only != 'true' && inputs.package_desktop == true
         run: pnpm package
