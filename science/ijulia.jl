@@ -12,7 +12,7 @@ const MQ = IJulia.ZMQ
 const session = string(uuid4())
 profile = Dict{String,Any}("transport"=>"inproc", "ip"=>session, "key"=>string(uuid4()),
     "shell_port"=>1, "iopub_port"=>2, "stdin_port"=>3, "control_port"=>4, "hb_port"=>5)
-function calculate(kernel, shell, outputs, code)
+function calculate(kernel, shell, outputs, code, out_io=nothing, err_io=nothing)
     id = string(uuid4())
     header = Dict("msg_type"=>"execute_request", "version"=>"5.4", "msg_id"=>id,
                   "session"=>session, "username"=>"adept")
@@ -31,6 +31,13 @@ function calculate(kernel, shell, outputs, code)
             push!(result,merge(m.content,Dict("output_type"=>kind)))
         elseif kind=="clear_output"
             empty!(result)
+            for s in (out_io, err_io)
+                if s !== nothing
+                    flush(s)
+                    truncate(s, 0)
+                    seekstart(s)
+                end
+            end
         end
     end
     return (;message=id,status=reply.content["status"],outputs=result)
@@ -52,7 +59,7 @@ let _adept_nonce = pop!(ENV, "ADEPT_FRAME_NONCE", "")
                 row = mktemp() do _, out
                     mktemp() do _, err
                         reply = redirect_stdio(stdout=out,stderr=err) do
-                            calculate(kernel,shell,outputs,source)
+                            calculate(kernel,shell,outputs,source,out,err)
                         end
                         for (name, stream) in (("stderr",err),("stdout",out))
                             flush(stream)

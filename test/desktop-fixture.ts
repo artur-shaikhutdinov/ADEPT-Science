@@ -184,6 +184,7 @@ export async function desktop(
   }
 
   return {
+    folder,
     run,
     state: (matches: (s: any) => boolean, label: string, wait?: Wait<any>) =>
       until(() => run("read"), matches, label, wait),

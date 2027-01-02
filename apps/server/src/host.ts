@@ -1201,6 +1201,7 @@ export class HostServer {
     const serversClosed = [this.ipcServer, this.wsServer].map(
       server => new Promise<void>(resolve => (server ? server.close(() => resolve()) : resolve())),
     );
+    this.wsServer?.closeAllConnections?.();
     for (const c of [...this.clients]) c.close(failed ? WS_HOST_FAILED : undefined);
     this.clients.clear();
     // The last output and the outcome of a run go into the journal, so the runs end while the projects are open.

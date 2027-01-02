@@ -8,6 +8,7 @@ export * from "./graph.ts";
 export * from "./harness.ts";
 export * from "./inbox.ts";
 export * from "./journal.ts";
+export * from "./lean.ts";
 export * from "./notebook.ts";
 export * from "./plan-gate.ts";
 export * from "./primitives.ts";

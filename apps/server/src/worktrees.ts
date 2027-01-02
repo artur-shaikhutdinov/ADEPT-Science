@@ -163,8 +163,13 @@ export type WorktreeContext = { project: Project; root: string; hostDir: string;
 // Disallow removal while an agent is being started, including the interval
 // before its SessionStarted receipt becomes visible.
 const opening = new WeakMap<Project, Set<string>>();
+export function isWorktreeOpening(project: Project, id?: string): boolean {
+  const set = opening.get(project);
+  if (!set?.size) return false;
+  return id === undefined ? true : set.has(id);
+}
 export function worktreeBusy(project: Project): boolean {
-  return creating.has(project) || (opening.get(project)?.size ?? 0) > 0;
+  return creating.has(project) || isWorktreeOpening(project);
 }
 export async function inWorktree<T>(
   ctx: WorktreeContext,
@@ -395,7 +400,7 @@ export async function restoreCheckpoint(
   if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
   if (project.hasRequest(requestId)) return receipt(project, checkpointId, "restored", requestId);
   requireSettledGit(project);
-  if (creating.has(project)) conflict("Worktree operation in progress");
+  if (creating.has(project) || isWorktreeOpening(project)) conflict("Worktree operation in progress");
   creating.add(project);
   try {
     if (
@@ -446,7 +451,7 @@ export async function applyWorktree(
   const { project } = ctx;
   if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Worktrees require a trusted project");
   requireSettledGit(project);
-  if (creating.has(project)) conflict("Worktree operation in progress");
+  if (creating.has(project) || isWorktreeOpening(project)) conflict("Worktree operation in progress");
   creating.add(project);
   try {
     const prior = project.events.find(e => e.requestId === requestId);

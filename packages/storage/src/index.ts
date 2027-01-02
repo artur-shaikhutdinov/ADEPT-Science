@@ -23,6 +23,7 @@ import {
   type EventRecord,
   type FrozenFileEntry,
   type FrozenSnapshot,
+  type GraphEdge,
   type GraphSnapshot,
   type LineageChain,
   type ObjectionDecision,
@@ -281,59 +282,79 @@ function manifestObjects(m: ResultManifest) {
 function collectEventHashes(e: EventRecord): string[] {
   const d = e.data;
   const hashes: string[] = [];
-  if (e.type === "NotebookBatchEnded" && d.reportDigest) hashes.push(String(d.reportDigest));
-  else if (e.type === "NotebookSaved") hashes.push(String(d.digest));
+  const pushStr = (v: unknown) => {
+    if (typeof v === "string" && v) hashes.push(v);
+  };
+  if (e.type === "NotebookBatchEnded") pushStr(d.reportDigest);
+  else if (e.type === "NotebookSaved") pushStr(d.digest);
   else if (e.type === "SkillCopied") {
-    for (const file of d.files as Array<{ digest: string }>) hashes.push(file.digest);
+    if (Array.isArray(d.files)) {
+      for (const file of d.files) if (isRecord(file)) pushStr(file.digest);
+    }
   } else if (e.type === "LeanFileChecked") {
-    hashes.push(String(d.sourceDigest), String(d.reportDigest));
+    pushStr(d.sourceDigest);
+    pushStr(d.reportDigest);
   } else if (e.type === "WorktreeGitIntent") {
-    hashes.push(...(d.objects as string[]));
-  } else if (e.type === "WorktreeApplyRequested") {
-    for (const file of d.files as Array<{ primary: string | null; experiment: string | null }>) {
-      if (file.primary) hashes.push(file.primary);
-      if (file.experiment) hashes.push(file.experiment);
-    }
-  } else if (e.type === "WorktreeRequested") {
-    hashes.push(String(d.snapshot), ...(d.objects as string[]));
-  } else if (e.type === "TargetChanged" || e.type === "BindingTargetChanged") {
-    hashes.push(String(d.target));
-  } else if (e.type === "RunRequested") {
-    for (const k of ["target", "source", "environment"]) hashes.push(String(d[k]));
-    const snap = d.snapshot as FrozenSnapshot | undefined;
-    if (snap) {
-      hashes.push(snap.entrypoint.digest);
-      for (const inp of snap.inputs) hashes.push(inp.digest);
-    }
-  } else if (e.type === "AttemptChunkCommitted") {
-    hashes.push(String(d.digest));
-  } else if (e.type === "AttemptTerminal") {
-    if (Array.isArray(d.outputs)) {
-      for (const out of d.outputs as FrozenFileEntry[]) hashes.push(out.digest);
-    }
-  } else if (e.type === "ResultCommitted") {
-    hashes.push(String(d.manifest));
-  } else if (e.type === "VerificationRecorded") {
-    const check = d.check as Partial<VerificationCheck> | undefined;
-    if (typeof check?.sourceDigest === "string") hashes.push(check.sourceDigest);
-    if (typeof check?.envDigest === "string") hashes.push(check.envDigest);
-  } else if (e.type === "AdversarialReviewRecorded") {
-    if (typeof d.summaryDigest === "string") hashes.push(d.summaryDigest);
-    if (Array.isArray(d.evidenceDigests)) {
-      for (const h of d.evidenceDigests) {
-        if (typeof h === "string") hashes.push(h);
+    if (Array.isArray(d.objects)) for (const h of d.objects) pushStr(h);
+    if (Array.isArray(d.files)) {
+      for (const file of d.files) {
+        if (isRecord(file)) {
+          pushStr(file.primary);
+          pushStr(file.experiment);
+        }
       }
     }
+  } else if (e.type === "WorktreeApplyRequested") {
+    if (Array.isArray(d.files)) {
+      for (const file of d.files) {
+        if (isRecord(file)) {
+          pushStr(file.primary);
+          pushStr(file.experiment);
+        }
+      }
+    }
+  } else if (e.type === "WorktreeRequested") {
+    pushStr(d.snapshot);
+    if (Array.isArray(d.objects)) for (const h of d.objects) pushStr(h);
+  } else if (e.type === "TargetChanged" || e.type === "BindingTargetChanged") {
+    pushStr(d.target);
+  } else if (e.type === "RunRequested") {
+    for (const k of ["target", "source", "environment"]) pushStr(d[k]);
+    const snap = d.snapshot as FrozenSnapshot | undefined;
+    if (isRecord(snap)) {
+      if (isRecord(snap.entrypoint)) pushStr(snap.entrypoint.digest);
+      if (Array.isArray(snap.inputs)) {
+        for (const inp of snap.inputs) if (isRecord(inp)) pushStr(inp.digest);
+      }
+    }
+  } else if (e.type === "AttemptChunkCommitted") {
+    pushStr(d.digest);
+  } else if (e.type === "AttemptTerminal") {
+    if (Array.isArray(d.outputs)) {
+      for (const out of d.outputs) if (isRecord(out)) pushStr(out.digest);
+    }
+  } else if (e.type === "ResultCommitted") {
+    pushStr(d.manifest);
+  } else if (e.type === "VerificationRecorded") {
+    const check = d.check as Partial<VerificationCheck> | undefined;
+    if (isRecord(check)) {
+      pushStr(check.sourceDigest);
+      pushStr(check.envDigest);
+    }
+  } else if (e.type === "AdversarialReviewRecorded") {
+    pushStr(d.summaryDigest);
+    if (Array.isArray(d.evidenceDigests)) {
+      for (const h of d.evidenceDigests) pushStr(h);
+    }
   } else if (e.type === "TurnStarted") {
-    if (typeof d.promptDigest === "string") hashes.push(d.promptDigest);
+    pushStr(d.promptDigest);
   } else if (e.type === "TurnCompleted") {
-    if (typeof d.responseDigest === "string") hashes.push(d.responseDigest);
+    pushStr(d.responseDigest);
   } else if (["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type)) {
-    if (isRecord(d.data) && d.data.packaged) hashes.push(String(d.digest));
+    if (isRecord(d.data) && d.data.packaged) pushStr(d.digest);
   } else if (publicationEvents.includes(e.type) || e.type === "EpistemicNodeRecorded") {
-    if (e.type === "LibraryAttachmentRegistered" && isRecord(d.data) && !d.data.materialKind)
-      hashes.push(String(d.data.pdfDigest));
-    if (typeof d.digest === "string") hashes.push(d.digest);
+    if (e.type === "LibraryAttachmentRegistered" && isRecord(d.data) && !d.data.materialKind) pushStr(d.data.pdfDigest);
+    pushStr(d.digest);
   }
   return hashes;
 }
@@ -987,13 +1008,14 @@ export class Project {
       if (!resultManifestV2Schema.safeParse(resolvedManifest).success)
         throw new ServiceError("CORRUPT_STORE", "Invalid scientific manifest or provenance");
       for (const [key, hash] of manifestObjects(resolvedManifest)) this.assertObjectPresent(hash, verifyBytes, key);
+      validateDomainEvent(this.state, e, resolvedManifest);
     } else {
+      validateDomainEvent(this.state, e, resolvedManifest);
       for (const h of collectEventHashes(e)) {
         this.assertObjectPresent(h, verifyBytes);
       }
     }
 
-    validateDomainEvent(this.state, e, resolvedManifest);
     return resolvedManifest;
   }
 
@@ -1015,11 +1037,21 @@ export class Project {
       insNode.run(n.id, n.kind, n.label, n.status ?? null, n.freshness ?? null, n.updatedSeq, JSON.stringify(n.data));
       rows++;
     }
+    const serializeEdgeData = (ed: GraphEdge): string | null => {
+      const hasMeta = Boolean(ed.data || ed.scope || ed.withdrawnAt !== undefined || ed.compatibleWith?.length);
+      if (!hasMeta) return null;
+      return JSON.stringify({
+        ...(ed.data ?? {}),
+        ...(ed.scope ? { scope: ed.scope } : {}),
+        ...(ed.withdrawnAt !== undefined ? { withdrawnAt: ed.withdrawnAt } : {}),
+        ...(ed.compatibleWith?.length ? { compatibleWith: ed.compatibleWith } : {}),
+      });
+    };
     const insEdge = this.index.prepare(
       "INSERT INTO graph_edges(id, kind, from_node, to_node, created_seq, data_json) VALUES (?, ?, ?, ?, ?, ?)",
     );
     for (const ed of this.state.edges.values()) {
-      insEdge.run(ed.id, ed.kind, ed.from, ed.to, ed.createdSeq, ed.data ? JSON.stringify(ed.data) : null);
+      insEdge.run(ed.id, ed.kind, ed.from, ed.to, ed.createdSeq, serializeEdgeData(ed));
       rows++;
     }
     const insBind = this.index.prepare(
@@ -1064,9 +1096,19 @@ export class Project {
       INSERT INTO graph_edges(id, kind, from_node, to_node, created_seq, data_json) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET created_seq = excluded.created_seq, data_json = excluded.data_json
     `);
+    const hasScopeChange = this.state.events.some(ev => ev.seq >= minSeq && ev.type === "GraphScopeChanged");
     for (const ed of this.state.edges.values()) {
-      if (ed.createdSeq >= minSeq) {
-        insertEdge.run(ed.id, ed.kind, ed.from, ed.to, ed.createdSeq, ed.data ? JSON.stringify(ed.data) : null);
+      if (ed.createdSeq >= minSeq || (hasScopeChange && ed.scope)) {
+        const hasMeta = Boolean(ed.data || ed.scope || ed.withdrawnAt !== undefined || ed.compatibleWith?.length);
+        const dataJson = hasMeta
+          ? JSON.stringify({
+              ...(ed.data ?? {}),
+              ...(ed.scope ? { scope: ed.scope } : {}),
+              ...(ed.withdrawnAt !== undefined ? { withdrawnAt: ed.withdrawnAt } : {}),
+              ...(ed.compatibleWith?.length ? { compatibleWith: ed.compatibleWith } : {}),
+            })
+          : null;
+        insertEdge.run(ed.id, ed.kind, ed.from, ed.to, ed.createdSeq, dataJson);
         rows++;
       }
     }

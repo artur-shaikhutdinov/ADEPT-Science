@@ -19,15 +19,17 @@ export function NotebookEnvironmentManager({
   const [busy, setBusy] = React.useState<string>();
   const [error, fail] = React.useState(false);
   const operation = React.useRef<string | undefined>(undefined);
-  React.useEffect(
-    () => () => {
+  const mounted = React.useRef(true);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       if (operation.current)
         void manage?.(projectId, { engine, operationId: operation.current, action: { kind: "cancel" } }).catch(
           () => {},
         );
-    },
-    [projectId, engine, manage],
-  );
+    };
+  }, [projectId, engine, manage]);
   if (!manage) return null;
   const fixed = engine === "python" || engine === "lean4";
   async function send(action: EnvironmentCommand["action"]) {
@@ -39,6 +41,7 @@ export function NotebookEnvironmentManager({
     display(undefined);
     try {
       const answer = await manage(projectId, { engine, action, operationId });
+      if (!mounted.current) return;
       if (!answer.ok) {
         fail(true);
         return;
@@ -46,10 +49,10 @@ export function NotebookEnvironmentManager({
       display(answer.result);
       if (answer.result.kind === "activated") refresh();
     } catch {
-      fail(true);
+      if (mounted.current) fail(true);
     } finally {
       operation.current = undefined;
-      setBusy(undefined);
+      if (mounted.current) setBusy(undefined);
     }
   }
   return (
@@ -121,7 +124,7 @@ export function NotebookEnvironmentManager({
         (reply.items.length ? (
           reply.items.map(v => (
             <p key={v.id} data-testid={v.active ? "environment-active" : undefined}>
-              <button disabled={v.active || !v.version} onClick={() => void send({ kind: "diff", id: v.id })}>
+              <button disabled={!!busy || v.active || !v.version} onClick={() => void send({ kind: "diff", id: v.id })}>
                 {v.active ? "✓ " : ""}
                 {v.version ?? t("notebook.damaged")} · {v.id}
               </button>
@@ -154,6 +157,7 @@ export function NotebookEnvironmentManager({
             ))}
           </ol>
           <button
+            disabled={!!busy}
             onClick={() =>
               void send(
                 reply.resolveOnly
@@ -182,7 +186,10 @@ export function NotebookEnvironmentManager({
               <div key={"+" + item}>+ {item}</div>
             ))}
           </div>
-          <button onClick={() => void send({ kind: "activate", id: reply.id, reviewDigest: reply.reviewDigest })}>
+          <button
+            disabled={!!busy}
+            onClick={() => void send({ kind: "activate", id: reply.id, reviewDigest: reply.reviewDigest })}
+          >
             {t("notebook.activate")}
           </button>
         </>

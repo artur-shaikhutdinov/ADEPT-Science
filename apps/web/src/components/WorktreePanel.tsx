@@ -119,11 +119,13 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
         })),
       }),
     );
-    setHistory([]);
-    setReceipt(saved);
-    setDiff(undefined);
-    setSelected([]);
-    refresh();
+    if (saved) {
+      setHistory([]);
+      setReceipt(saved);
+      setDiff(undefined);
+      setSelected([]);
+      refresh();
+    }
   }
   async function restore() {
     if (!receipt) return;
@@ -183,7 +185,7 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
                   {experiment.id === tree.worktreeId ? t("branches.primary") : t("branches.use")}
                 </button>
               )}
-              {tree.status === "created" && (
+              {tree.status === "created" && activeThreadId && (
                 <button
                   onClick={() =>
                     void request(async ({ send }) => {
@@ -191,6 +193,7 @@ export function WorktreePanel({ project, dispatch, locale, refresh }: Props) {
                       for (const session of sessions)
                         if (
                           session.live &&
+                          !session.activeTurnId &&
                           session.worktreeId === tree.worktreeId &&
                           session.threadId === activeThreadId
                         )

@@ -14,6 +14,7 @@ export const skillLibraryCommand = z.discriminatedUnion("kind", [
 export type SkillLibraryCommand = z.infer<typeof skillLibraryCommand>;
 export type SkillLibraryReply =
   | { kind: "activated"; commit: string }
+  | { kind: "cancelled" }
   | {
       kind: "preview";
       reviewDigest: string;
@@ -76,10 +77,10 @@ export const unitSkillRunSchema = z.strictObject({
     z.strictObject({
       passed: z.literal(true),
       value: z.number().finite(),
-      unit: z.string(),
-      dimensionality: z.string(),
+      unit: z.string().max(128),
+      dimensionality: z.string().max(256),
     }),
-    z.strictObject({ passed: z.literal(false), error: z.string() }),
+    z.strictObject({ passed: z.literal(false), error: z.string().max(2048) }),
   ]),
 });
 export type UnitSkillRun = z.infer<typeof unitSkillRunSchema>;
@@ -112,7 +113,16 @@ export const skillCopyEventSchema = skillCopySchema.extend({
   files: z
     .array(
       z.strictObject({
-        path: z.string().min(1).max(240),
+        path: z
+          .string()
+          .min(1)
+          .max(240)
+          .refine(
+            p =>
+              !/[\\\x00-\x1f\x7f]/.test(p) &&
+              !p.startsWith("/") &&
+              p.split("/").every(seg => seg !== "" && seg !== "." && seg !== ".."),
+          ),
         digest: sha256Schema,
         size: z.number().int().nonnegative().max(2097152),
       }),

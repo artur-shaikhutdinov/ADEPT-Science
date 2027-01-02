@@ -16,6 +16,7 @@ import { createAsyncGitRunner } from "../../../packages/execution/src/git.ts";
 import {
   conflict,
   creating,
+  isWorktreeOpening,
   managedDirectory,
   git,
   regular,
@@ -277,7 +278,7 @@ export async function confirmGit(
   const { project } = ctx;
   if (!ctx.trusted) throw new ServiceError("UNAUTHORIZED", "Trusted project required");
   project.assertHealthy();
-  if (creating.has(project)) conflict("Worktree is busy");
+  if (creating.has(project) || isWorktreeOpening(project, approval.worktreeId)) conflict("Worktree is busy");
   const prior = project.events.find(e => e.requestId === requestId);
   if (prior) {
     if (prior.type === "WorktreeGitCompleted" && prior.data.reviewDigest === approval.reviewDigest) {

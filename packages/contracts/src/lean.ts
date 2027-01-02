@@ -2,8 +2,8 @@ import { z } from "zod";
 
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 export const leanTarget = z.strictObject({
-  attemptId: z.string().min(1),
-  artifactId: z.string().min(1),
+  attemptId: z.string().min(1).max(160),
+  artifactId: z.string().min(1).max(160),
   sourceDigest: hash,
 });
 export const leanCheckSchema = leanTarget.extend({

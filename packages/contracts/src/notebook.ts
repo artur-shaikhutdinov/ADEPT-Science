@@ -215,6 +215,7 @@ export function editNotebook(
       ...(kind === "code" ? { execution_count: null, outputs: [] } : {}),
     });
   const result = new TextEncoder().encode(JSON.stringify(doc, null, 1) + "\n");
+  if (result.length > notebookLimit) throw Error("Notebook too large");
   inspectNotebook(result);
   return result;
 }

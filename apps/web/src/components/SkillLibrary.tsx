@@ -21,7 +21,7 @@ export function SkillLibrary({
   const [failed, fail] = React.useState(false);
   if (!manage) return null;
   const preview = reply?.kind === "preview" ? reply : undefined;
-  async function submit() {
+  async function submit(local = false) {
     if (!manage || busy) return;
     wait(true);
     fail(false);
@@ -30,9 +30,12 @@ export function SkillLibrary({
         projectId,
         preview
           ? { kind: "activate", reviewDigest: preview.reviewDigest }
-          : { kind: "preview", id, remote: url, allowCopy: copy },
+          : local
+            ? { kind: "preview", id, allowCopy: copy }
+            : { kind: "preview", id, remote: url, allowCopy: copy },
       );
       if (!answer.ok) throw Error();
+      if (answer.result.kind === "cancelled") return;
       display(answer.result);
       if (answer.result.kind === "activated") refresh();
     } catch {
@@ -143,11 +146,21 @@ export function SkillLibrary({
         <button
           data-testid={preview ? "library-confirm" : "library-preview"}
           type="button"
-          disabled={busy || !url.trim() || !/^[a-z0-9][a-z0-9_-]{0,79}$/.test(id)}
+          disabled={busy || (!preview && !url.trim()) || !/^[a-z0-9][a-z0-9_-]{0,79}$/.test(id)}
           onClick={() => void submit()}
         >
           {busy ? "…" : t(preview ? "skills.activateLibrary" : "skills.previewLibrary")}
         </button>
+        {!preview && (
+          <button
+            data-testid="library-local"
+            type="button"
+            disabled={busy || !/^[a-z0-9][a-z0-9_-]{0,79}$/.test(id)}
+            onClick={() => void submit(true)}
+          >
+            {t("skills.localFolder")}
+          </button>
+        )}
       </fieldset>
     </details>
   );

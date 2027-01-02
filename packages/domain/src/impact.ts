@@ -74,6 +74,7 @@ export function impactTree(
   const MAX_QUEUE_VISITS = 4096;
   const initial: Domain = changed ? new Map([[changed.parameter, changed]]) : new Map();
   const covered = new Map<string, Domain[]>([[root, [initial]]]);
+  const supporterDomains = new Map<string, Domain[]>();
   const queue = [{ id: root, depth: 0, domain: initial }];
   function enqueue(id: string, depth: number, domain: Domain) {
     const prior = covered.get(id) ?? [];
@@ -122,10 +123,16 @@ export function impactTree(
           (target.additional ??= []).push({ parent, edgeId: edge.id, kind: edge.kind });
         continue;
       }
+      let domainsToEnqueue: Domain[] = [domain];
       if (edge.kind === "supports") {
+        const acc = supporterDomains.get(id) ?? [];
+        acc.push(domain);
+        supporterDomains.set(id, acc);
         const group = remaining.get(id);
         group?.delete(parent);
         if (group?.size) continue;
+        domainsToEnqueue = acc;
+        supporterDomains.delete(id);
       }
       const node = nodes.get(id);
       if (!node || node.kind === "dead_end" || (node.kind === "manuscript_fragment" && node.data?.historical === true))
@@ -134,7 +141,7 @@ export function impactTree(
       const step = { id, parent, edge, depth: depth + 1 };
       byId.set(id, step);
       steps.push(step);
-      enqueue(id, step.depth, domain);
+      for (const dom of domainsToEnqueue) enqueue(id, step.depth, dom);
     }
   }
   return steps;

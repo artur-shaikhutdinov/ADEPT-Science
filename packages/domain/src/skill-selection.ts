@@ -95,6 +95,7 @@ export function selectSkill(
 export function allowSkillCopy(revision: SkillRevision, policy: SkillPolicy, consent?: SkillPin) {
   return (
     policy.allowCopy &&
+    revision.libraryAllowsCopy !== false &&
     revision.manifest.distribution === "copy-permitted" &&
     !!consent &&
     sameRevision(consent, revision)

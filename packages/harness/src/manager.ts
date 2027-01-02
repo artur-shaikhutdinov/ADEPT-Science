@@ -1151,8 +1151,9 @@ export class HarnessManager {
     const transport = initial.transport;
     const remoteSessionId = initial.remoteSessionId;
     try {
-      // The ceiling or the parent may have been lowered while the agent started.
+      // The ceiling, parent, or worktree state may have changed while the agent started.
       this.assertMayStart(sessionId, parentSessionId, permissionMode);
+      if (input.worktree) await input.worktree.validate();
     } catch (err) {
       await closeAgent(transport, sessionId);
       throw err;
