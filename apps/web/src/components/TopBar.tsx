@@ -15,6 +15,7 @@ type Props = {
   /** Pending harness approvals in all projects; badged on the sidebar toggle while the sidebar is closed. */
   pendingApprovalCount: number;
   projectTrusted?: boolean;
+  projectReadOnly?: boolean;
   onInspectTrust?: () => void;
   onToggleLeftRail: () => void;
   onToggleRightRail: () => void;
@@ -94,6 +95,13 @@ export function TopBar(props: Props) {
             <ShieldAlert size={11} />
             <span>{t("trust.untrustedBadge")}</span>
           </button>
+        )}
+
+        {props.projectReadOnly === true && (
+          <span className="pill warn" title={t("transfer.readOnlyBannerTitle")} data-testid="topbar-readonly-badge">
+            <ShieldAlert size={11} />
+            <span>{t("transfer.readOnlyBadge")}</span>
+          </span>
         )}
 
         <span className={`pill ${statusPillClass}`} data-testid="connection-status">

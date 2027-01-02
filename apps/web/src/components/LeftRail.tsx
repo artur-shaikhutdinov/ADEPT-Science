@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Download,
   FolderOpen,
   Inbox,
   MessageSquarePlus,
@@ -14,6 +15,7 @@ import {
   Settings,
   ShieldAlert,
   Sun,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -40,6 +42,8 @@ export type ProjectSummaryItem = {
   sequence: number;
   pendingInboxCount: number;
   trusted?: boolean;
+  readOnly?: boolean;
+  readOnlyReason?: "EXTERNAL_DATA_MISSING";
 };
 
 type Props = {
@@ -60,6 +64,8 @@ type Props = {
   onRetryOutbox: (entry: ClientOutboxEntry) => void;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
+  onImportArchive: () => void;
+  onExportArchive: (projectId: string) => void;
   /** Closes a project in the host (FUN-03): it leaves the reopen set and stays in recents. */
   onCloseProject: (projectId: string) => void;
   onSelectThread: (threadId: string) => void;
@@ -140,6 +146,16 @@ export function LeftRail(props: Props) {
               <button
                 type="button"
                 className="ghost icon-only"
+                onClick={props.onImportArchive}
+                title={t("transfer.railImportProject")}
+                aria-label={t("transfer.railImportProject")}
+                data-testid="btn-import-archive"
+              >
+                <Upload size={13} />
+              </button>
+              <button
+                type="button"
+                className="ghost icon-only"
                 onClick={props.onOpenProject}
                 title={t("rail.openProject")}
                 aria-label={t("rail.openProject")}
@@ -177,9 +193,24 @@ export function LeftRail(props: Props) {
                   data-testid={`project-select-${p.projectId}`}
                 >
                   <span className="thread-title">{name}</span>
+                  {p.readOnly && (
+                    <span className="pill warn" data-testid={`project-readonly-${p.projectId}`}>
+                      {t("transfer.readOnlyBadge")}
+                    </span>
+                  )}
                   <span className="pill mono">{p.sequence}</span>
                 </button>
                 <div className="thread-actions">
+                  <button
+                    type="button"
+                    className="ghost icon-only"
+                    title={t("transfer.railExportProject", { name })}
+                    aria-label={t("transfer.railExportProject", { name })}
+                    onClick={() => props.onExportArchive(p.projectId)}
+                    data-testid={`project-export-${p.projectId}`}
+                  >
+                    <Download size={11} />
+                  </button>
                   <button
                     type="button"
                     className="ghost icon-only"

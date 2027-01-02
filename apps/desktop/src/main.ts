@@ -21,9 +21,11 @@ import {
   type FileProblem,
   type HostConfigPatch,
   type RpcParamsOf,
+  type TransferOptionsInput,
 } from "../../../packages/contracts/src/index.ts";
 import { ensureHost, HostClient, readHostConnectionInfo, resolveHostDir } from "../../server/src/index.ts";
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
+import { extractArchiveArg, TransferHandleStore, validateArchiveFile, type ArchiveFormatHint } from "./archive-open.ts";
 import {
   APP_USER_MODEL_ID,
   ApprovalToasts,
@@ -44,6 +46,67 @@ protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: APP_SCHE
 
 if (process.env.ADEPT_PROFILE) {
   app.setPath("userData", process.env.ADEPT_PROFILE);
+}
+
+type DesktopArchiveOpenEvent =
+  | { ok: true; handleId: string; displayName: string; formatHint: ArchiveFormatHint; sizeBytes: number }
+  | { ok: false; displayName: string; reason: string };
+
+const transferHandles = new TransferHandleStore();
+let pendingArchiveOpen: DesktopArchiveOpenEvent | null = null;
+let archiveOpenListenerReady = false;
+
+async function handleIncomingArchivePath(rawPath: string) {
+  const checked = await validateArchiveFile(rawPath, { allowZipExtension: false, allowLegacyJson: false });
+  const payload: DesktopArchiveOpenEvent = checked.ok
+    ? (() => {
+        const rec = transferHandles.issue({
+          kind: "open",
+          filePath: checked.path,
+          displayName: checked.displayName,
+          formatHint: checked.formatHint,
+        });
+        return {
+          ok: true,
+          handleId: rec.handleId,
+          displayName: rec.displayName,
+          formatHint: checked.formatHint,
+          sizeBytes: checked.sizeBytes,
+        };
+      })()
+    : {
+        ok: false,
+        displayName: path.basename(rawPath),
+        reason: checked.reason,
+      };
+  if (win && archiveOpenListenerReady) {
+    bringToFront(win);
+    win.webContents.send("desktop:archive-open", payload);
+  } else {
+    pendingArchiveOpen = payload;
+  }
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, argv) => {
+    if (win) bringToFront(win);
+    const archiveArg = extractArchiveArg(argv, app.isPackaged);
+    if (archiveArg) void handleIncomingArchivePath(archiveArg);
+  });
+}
+
+// macOS Finder double-click / "Open With" may fire before `ready`.
+app.on("open-file", (event, filePath) => {
+  event.preventDefault();
+  void handleIncomingArchivePath(filePath);
+});
+
+const coldArchiveArg = extractArchiveArg(process.argv, app.isPackaged);
+if (coldArchiveArg) {
+  void handleIncomingArchivePath(coldArchiveArg);
 }
 
 // Without a packaged build there is no shortcut with this ID; Electron's own default is right then.
@@ -444,6 +507,232 @@ ipcMain.handle("desktop:pick-project", async event => {
   return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
 });
 
+function sanitizeSuggestedArchiveName(raw: unknown): string {
+  const base = typeof raw === "string" ? path.basename(raw.trim()).replace(/[/\\:\0<>|"?*]/g, "-") : "";
+  if (!base) return "project.adept";
+  return /\.adept$/i.test(base) ? base : `${base}.adept`;
+}
+
+function sanitizeSuggestedFolderName(raw: unknown): string {
+  const base = typeof raw === "string" ? path.basename(raw.trim()).replace(/[/\\:\0<>|"?*]/g, "-") : "";
+  const cleaned = base.replace(/\.(?:adept|zip|json)$/i, "").replace(/[. ]+$/, "");
+  return cleaned || "restored-project";
+}
+
+ipcMain.handle("desktop:transfer-pending-open", event => {
+  assertTrustedSender(event, "transfer-pending-open");
+  archiveOpenListenerReady = true;
+  const next = pendingArchiveOpen;
+  pendingArchiveOpen = null;
+  return next;
+});
+
+ipcMain.handle("desktop:transfer-pick-save", (event, suggestedName?: unknown) => {
+  assertTrustedSender(event, "transfer-pick-save");
+  return answerOf(async () => {
+    const defaultPath = sanitizeSuggestedArchiveName(suggestedName);
+    const { canceled, filePath } = await dialog.showSaveDialog(win!, {
+      defaultPath,
+      filters: [{ name: "ADEPT Science Project Archive (.adept)", extensions: ["adept"] }],
+    });
+    if (canceled || !filePath) return null;
+    const target = path.extname(filePath) ? filePath : `${filePath}.adept`;
+    if (path.extname(target).toLowerCase() !== ".adept") {
+      throw new ServiceError("INVALID_REQUEST", "Export archive filename must end with .adept");
+    }
+    if (fs.existsSync(target)) {
+      throw new ServiceError("INVALID_REQUEST", "Destination archive already exists; choose a new file name");
+    }
+    const rec = transferHandles.issue({
+      kind: "save",
+      filePath: path.resolve(target),
+      displayName: path.basename(target),
+    });
+    return { handleId: rec.handleId, displayName: rec.displayName };
+  });
+});
+
+ipcMain.handle("desktop:transfer-pick-open", event => {
+  assertTrustedSender(event, "transfer-pick-open");
+  return answerOf(async () => {
+    const pick = await dialog.showOpenDialog(win!, {
+      properties: ["openFile"],
+      filters: [
+        { name: "ADEPT Project Archive (.adept, .zip)", extensions: ["adept", "zip"] },
+        { name: "Legacy JSON Archive (.json)", extensions: ["json"] },
+      ],
+    });
+    if (pick.canceled || !pick.filePaths[0]) return null;
+    const checked = await validateArchiveFile(pick.filePaths[0], {
+      allowZipExtension: true,
+      allowLegacyJson: true,
+    });
+    if (!checked.ok) {
+      throw new ServiceError("CORRUPT_STORE", `Selected file is not a valid ADEPT archive (${checked.reason})`);
+    }
+    const rec = transferHandles.issue({
+      kind: "open",
+      filePath: checked.path,
+      displayName: checked.displayName,
+      formatHint: checked.formatHint,
+    });
+    return {
+      handleId: rec.handleId,
+      displayName: rec.displayName,
+      formatHint: checked.formatHint,
+      sizeBytes: checked.sizeBytes,
+    };
+  });
+});
+
+ipcMain.handle("desktop:transfer-pick-dest", (event, suggestedName?: unknown) => {
+  assertTrustedSender(event, "transfer-pick-dest");
+  return answerOf(async () => {
+    const defaultPath = sanitizeSuggestedFolderName(suggestedName);
+    const { canceled, filePath } = await dialog.showSaveDialog(win!, {
+      defaultPath,
+    });
+    if (canceled || !filePath) return null;
+    const resolved = path.resolve(filePath);
+    if (fs.existsSync(resolved)) {
+      throw new ServiceError("INVALID_REQUEST", "Choose a new folder path that does not already exist");
+    }
+    const rec = transferHandles.issue({
+      kind: "dest",
+      filePath: resolved,
+      displayName: path.basename(resolved),
+    });
+    return { handleId: rec.handleId, displayName: rec.displayName };
+  });
+});
+
+type DesktopTransferPlanInput = {
+  direction: "export" | "import";
+  sourceProjectId?: string;
+  handleId?: string;
+  destHandleId?: string;
+  options?: TransferOptionsInput;
+};
+
+ipcMain.handle("desktop:transfer-plan", (event, raw: unknown) => {
+  assertTrustedSender(event, "transfer-plan");
+  return answerOf(async () => {
+    if (!raw || typeof raw !== "object") throw new ServiceError("INVALID_REQUEST", "Invalid transfer plan parameters");
+    const params = raw as DesktopTransferPlanInput;
+    if (params.direction !== "export" && params.direction !== "import") {
+      throw new ServiceError("INVALID_REQUEST", "Invalid transfer direction");
+    }
+    const rpcParams: RpcParamsOf<"project.transfer.plan"> = {
+      direction: params.direction,
+      ...(typeof params.sourceProjectId === "string" && params.sourceProjectId
+        ? { sourceProjectId: params.sourceProjectId }
+        : {}),
+      ...(params.options ? { options: params.options } : {}),
+    };
+    if (params.direction === "export") {
+      if (typeof params.destHandleId === "string" && params.destHandleId) {
+        const saveRec = transferHandles.peek(params.destHandleId, "save");
+        if (!saveRec) throw new ServiceError("INVALID_REQUEST", "Selected export destination handle expired");
+        rpcParams.localDestPath = saveRec.filePath;
+      }
+    } else {
+      if (typeof params.handleId !== "string" || !params.handleId) {
+        throw new ServiceError("INVALID_REQUEST", "Choose an archive file first");
+      }
+      const openRec = transferHandles.peek(params.handleId, "open");
+      if (!openRec) throw new ServiceError("INVALID_REQUEST", "Selected archive handle expired");
+      rpcParams.localSourcePath = openRec.filePath;
+      if (typeof params.destHandleId === "string" && params.destHandleId) {
+        const destRec = transferHandles.peek(params.destHandleId, "dest");
+        if (!destRec) throw new ServiceError("INVALID_REQUEST", "Selected destination folder handle expired");
+        rpcParams.localDestPath = destRec.filePath;
+      }
+    }
+    return await withLocalHostIpc(client => client.request("project.transfer.plan", rpcParams));
+  });
+});
+
+type DesktopTransferStartInput = {
+  planId: string;
+  planDigest: string;
+  requestId: string;
+  handleId?: string;
+  destHandleId?: string;
+  onProjectIdConflict?: "fail" | "inspect-only" | "close-existing";
+  verifyOnly?: boolean;
+};
+
+ipcMain.handle("desktop:transfer-start", (event, raw: unknown) => {
+  assertTrustedSender(event, "transfer-start");
+  return answerOf(async () => {
+    if (!raw || typeof raw !== "object") throw new ServiceError("INVALID_REQUEST", "Invalid transfer start parameters");
+    const params = raw as DesktopTransferStartInput;
+    const rpcParams: RpcParamsOf<"project.transfer.start"> = {
+      planId: String(params.planId || ""),
+      planDigest: String(params.planDigest || ""),
+      requestId: String(params.requestId || ""),
+      ...(params.onProjectIdConflict ? { onProjectIdConflict: params.onProjectIdConflict } : {}),
+      ...(typeof params.verifyOnly === "boolean" ? { verifyOnly: params.verifyOnly } : {}),
+    };
+    let destKind: "save" | "dest" | null = null;
+    if (typeof params.destHandleId === "string" && params.destHandleId) {
+      const saveRec = transferHandles.peek(params.destHandleId, "save");
+      const destRec = saveRec ? null : transferHandles.peek(params.destHandleId, "dest");
+      const chosen = saveRec ?? destRec;
+      if (!chosen) throw new ServiceError("INVALID_REQUEST", "Selected destination handle expired");
+      destKind = chosen.kind === "save" ? "save" : "dest";
+      rpcParams.localDestPath = chosen.filePath;
+    }
+    const progress = await withLocalHostIpc(client => client.request("project.transfer.start", rpcParams));
+    if (destKind && params.destHandleId) transferHandles.consume(params.destHandleId, destKind);
+    if (typeof params.handleId === "string" && params.handleId) transferHandles.consume(params.handleId, "open");
+    return progress;
+  });
+});
+
+ipcMain.handle("desktop:transfer-status", (event, raw?: unknown) => {
+  assertTrustedSender(event, "transfer-status");
+  return answerOf(async () => {
+    const params = raw && typeof raw === "object" ? (raw as RpcParamsOf<"project.transfer.status">) : {};
+    return await withLocalHostIpc(client => client.request("project.transfer.status", params));
+  });
+});
+
+ipcMain.handle("desktop:transfer-cancel", (event, operationId: unknown) => {
+  assertTrustedSender(event, "transfer-cancel");
+  return answerOf(async () => {
+    if (typeof operationId !== "string" || !operationId) {
+      throw new ServiceError("INVALID_REQUEST", "Missing operationId");
+    }
+    return await withLocalHostIpc(client => client.request("project.transfer.cancel", { operationId }));
+  });
+});
+
+ipcMain.handle("desktop:transfer-report", (event, operationId: unknown) => {
+  assertTrustedSender(event, "transfer-report");
+  return answerOf(async () => {
+    if (typeof operationId !== "string" || !operationId) {
+      throw new ServiceError("INVALID_REQUEST", "Missing operationId");
+    }
+    return await withLocalHostIpc(client => client.request("project.transfer.report", { operationId }));
+  });
+});
+
+ipcMain.handle("desktop:transfer-rebind", (event, projectId: unknown, source: unknown) => {
+  assertTrustedSender(event, "transfer-rebind");
+  return answerOf(async () => {
+    if (typeof projectId !== "string" || !projectId || !source || typeof source !== "object") {
+      throw new ServiceError("INVALID_REQUEST", "Invalid rebind arguments");
+    }
+    const pick = await dialog.showOpenDialog(win!, { properties: ["openFile"] });
+    if (pick.canceled || !pick.filePaths[0]) return null;
+    const relinkSource = source as RpcParamsOf<"dataset.relink">["source"];
+    return await withLocalHostIpc(client =>
+      client.request("dataset.relink", { source: relinkSource, file: pick.filePaths[0] }, { projectId }),
+    );
+  });
+});
+
 ipcMain.handle("desktop:set-titlebar-theme", async (event, theme: "dark" | "light") => {
   assertTrustedSender(event, "theme");
   try {
@@ -501,7 +790,10 @@ function setScreenLocked(locked: boolean) {
   approvalToasts.setLocked(locked);
   win?.webContents.send("desktop:screen-locked", locked);
 }
-app.once("before-quit", () => approvalToasts.closeAll());
+app.once("before-quit", () => {
+  approvalToasts.closeAll();
+  transferHandles.clear();
+});
 void app.whenReady().then(() => {
   if (process.platform === "win32") Notification.handleActivation(details => approvalToasts.activated(details));
   powerMonitor.on("lock-screen", () => setScreenLocked(true));
@@ -586,6 +878,7 @@ app
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.once("closed", () => {
       win = null;
+      archiveOpenListenerReady = false;
     });
     await win.loadURL(APP_ENTRY_URL);
   })
