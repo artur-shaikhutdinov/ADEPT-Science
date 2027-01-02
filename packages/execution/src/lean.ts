@@ -17,6 +17,33 @@ open Lean
 def parseName (s : String) : Name :=
   (s.splitOn ".").foldl Name.str Name.anonymous
 
+partial def collectAxioms (env : Environment) (c : Name) (visited : NameSet) (axs : Array Name) : NameSet × Array Name :=
+  if visited.contains c then (visited, axs)
+  else
+    let visited := visited.insert c
+    let walk (cs : Array Name) (vis : NameSet) (acc : Array Name) : NameSet × Array Name :=
+      cs.foldl (fun (v, a) n => collectAxioms env n v a) (vis, acc)
+    match env.find? c with
+    | some (.axiomInfo _) => (visited, axs.push c)
+    | some (.defnInfo v) =>
+      let (visited, axs) := walk v.type.getUsedConstants visited axs
+      walk v.value.getUsedConstants visited axs
+    | some (.thmInfo v) =>
+      let (visited, axs) := walk v.type.getUsedConstants visited axs
+      walk v.value.getUsedConstants visited axs
+    | some (.opaqueInfo v) =>
+      let (visited, axs) := walk v.type.getUsedConstants visited axs
+      walk v.value.getUsedConstants visited axs
+    | some (.quotInfo v) => walk v.type.getUsedConstants visited axs
+    | some (.inductInfo v) =>
+      let (visited, axs) := walk v.type.getUsedConstants visited axs
+      v.ctors.foldl (fun (vis, a) n => collectAxioms env n vis a) (visited, axs)
+    | some (.ctorInfo v) => walk v.type.getUsedConstants visited axs
+    | some (.recInfo v) =>
+      let (visited, axs) := walk v.type.getUsedConstants visited axs
+      v.rules.foldl (fun (vis, a) r => walk r.rhs.getUsedConstants vis a) (visited, axs)
+    | none => (visited, axs)
+
 def main (args : List String) : IO Unit := do
   let [thmStr, nonce] := args | throw <| IO.userError "bad args"
   let some dir ← IO.getEnv "ADEPT_INPUT_DIR" | throw <| IO.userError "missing input dir"
@@ -26,8 +53,8 @@ def main (args : List String) : IO Unit := do
   let thm : Name := parseName thmStr
   match env.find? thm with
   | some (.thmInfo _) =>
-    let st : CollectAxioms.State := (((CollectAxioms.collect thm).run env).run {}).2
-    let axs : Array Json := st.axioms.map (fun (a : Name) => Json.str a.toString)
+    let (_, rawAxs) := collectAxioms env thm {} #[]
+    let axs : Array Json := rawAxs.map (fun (a : Name) => Json.str a.toString)
     let out : Json := Json.mkObj [
       ("isTheorem", Json.bool true),
       ("theorem", Json.str thm.toString),
