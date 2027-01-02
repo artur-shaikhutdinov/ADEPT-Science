@@ -977,15 +977,17 @@ export class Zip64Writer {
             });
         },
       });
-      const donePromise = new Promise<void>((resolve, reject) => {
-        const onErr = (err: unknown) => {
-          sinkError = sinkError ?? err;
-          reject(err);
-        };
-        deflate.once("error", onErr);
-        sink.once("error", onErr);
-        sink.once("finish", () => resolve());
-      });
+      const { promise: donePromise, resolve: resolveDone, reject: rejectDone } = Promise.withResolvers<void>();
+      const onDoneErr = (err: unknown) => {
+        sinkError = sinkError ?? err;
+        rejectDone(err);
+      };
+      deflate.once("error", onDoneErr);
+      sink.once("error", onDoneErr);
+      sink.once("finish", () => resolveDone());
+      sink.once("close", () => resolveDone());
+      // Prevent unhandled rejection if sink/deflate errors asynchronously before await donePromise.
+      donePromise.catch(() => {});
       deflate.pipe(sink);
 
       try {
@@ -1021,6 +1023,11 @@ export class Zip64Writer {
               cleanup();
               reject(err);
             };
+            const onClose = () => {
+              cleanup();
+              if (sinkError) reject(sinkError);
+              else resolve();
+            };
             const onAbort = () => {
               cleanup();
               reject(new ServiceError("CANCEL_BLOCKED", "Transfer operation was cancelled", { cancelled: true }));
@@ -1028,11 +1035,15 @@ export class Zip64Writer {
             const cleanup = () => {
               deflate.off("drain", onDrain);
               deflate.off("error", onError);
+              deflate.off("close", onClose);
               sink.off("error", onError);
+              sink.off("close", onClose);
               this.signal?.removeEventListener("abort", onAbort);
             };
             deflate.once("error", onError);
+            deflate.once("close", onClose);
             sink.once("error", onError);
+            sink.once("close", onClose);
             this.signal?.addEventListener("abort", onAbort, { once: true });
             const ok = deflate.write(chunk, err => {
               if (err) {
@@ -1053,9 +1064,10 @@ export class Zip64Writer {
         deflate.end();
         await donePromise;
       } catch (err) {
+        deflate.unpipe(sink);
         deflate.destroy();
         sink.destroy();
-        // Suppress unhandled rejection on donePromise after abort/error.
+        resolveDone();
         await donePromise.catch(() => {});
         throw err;
       }
@@ -2163,8 +2175,9 @@ export class Zip64Reader {
       let streamError: unknown = null;
       let pendingAsync = 0;
       let ended = false;
-      let finishResolve: (() => void) | null = null;
-      let finishReject: ((err: unknown) => void) | null = null;
+      const { promise: donePromise, resolve: finishResolve, reject: finishReject } = Promise.withResolvers<void>();
+      // Prevent unhandled rejection if inflate fails asynchronously before await donePromise.
+      donePromise.catch(() => {});
 
       const failStream = (err: unknown) => {
         if (streamError) return;
@@ -2173,15 +2186,13 @@ export class Zip64Reader {
             ? err
             : new ServiceError("CORRUPT_STORE", `Corrupt Deflate stream for ${entry.name}: ${(err as Error).message}`);
         inflate.destroy();
-        finishReject?.(streamError);
+        finishReject(streamError);
       };
 
-      const donePromise = new Promise<void>((resolve, reject) => {
-        finishResolve = resolve;
-        finishReject = reject;
-      });
-
       inflate.on("error", failStream);
+      inflate.once("close", () => {
+        if (!streamError) finishResolve();
+      });
       inflate.on("data", (outChunk: Buffer) => {
         if (streamError) return;
         actualUncompressed += BigInt(outChunk.length);
@@ -2257,6 +2268,11 @@ export class Zip64Reader {
                 cleanup();
                 reject(err);
               };
+              const onClose = () => {
+                cleanup();
+                if (streamError) reject(streamError);
+                else resolve();
+              };
               const onAbort = () => {
                 cleanup();
                 reject(new ServiceError("CANCEL_BLOCKED", "Transfer operation was cancelled", { cancelled: true }));
@@ -2264,9 +2280,11 @@ export class Zip64Reader {
               const cleanup = () => {
                 inflate.off("drain", onDrain);
                 inflate.off("error", onError);
+                inflate.off("close", onClose);
                 options.signal?.removeEventListener("abort", onAbort);
               };
               inflate.once("error", onError);
+              inflate.once("close", onClose);
               options.signal?.addEventListener("abort", onAbort, { once: true });
               const ok = inflate.write(slice, err => {
                 if (err) {
@@ -2288,6 +2306,7 @@ export class Zip64Reader {
         await donePromise;
       } catch (err) {
         inflate.destroy();
+        finishResolve();
         await donePromise.catch(() => {});
         throw streamError ?? err;
       }
