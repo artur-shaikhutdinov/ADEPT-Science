@@ -9,11 +9,15 @@ export const environmentCommand = z.strictObject({
   operationId: z.uuid(),
   action: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("mathlib"), planDigest: checksum.optional() }),
-    z.strictObject({ kind: z.literal("renv"), file: z.string().min(1).max(8192).optional() }),
+    z.strictObject({
+      kind: z.literal("renv"),
+      file: z.string().min(1).max(8192).optional(),
+      compilers: z.boolean().optional(),
+    }),
     z.strictObject({ kind: z.literal("source"), directory: z.string().min(1).max(8192).optional() }),
     z.strictObject({ kind: z.literal("build"), planDigest: checksum }),
     z.strictObject({ kind: z.literal("versions") }),
-    z.strictObject({ kind: z.literal("plan") }),
+    z.strictObject({ kind: z.literal("plan"), compilers: z.boolean().optional() }),
     z.strictObject({ kind: z.literal("resolve"), planDigest: checksum }),
     z.strictObject({ kind: z.literal("install"), planDigest: checksum }),
     z.strictObject({ kind: z.literal("diff"), id: profileId }),
@@ -30,6 +34,8 @@ export type EnvironmentReply =
       version: string;
       runtime: string;
       profileDigest: string;
+      mode?: "pure" | "native";
+      compiler?: string;
       inventory: { file: string; sha256: string }[];
     }
   | { kind: "versions"; items: { id: string; active: boolean; version?: string; planDigest?: string }[] }
@@ -133,24 +139,39 @@ const controlBase = z.strictObject({
   variable: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/),
   description: z.string().max(128),
 });
+const optionValue = z.union([z.string().max(256), z.number().finite(), z.boolean()]);
 export const widgetControl = z
   .discriminatedUnion("kind", [
-    controlBase.extend({ kind: z.literal("Checkbox"), value: z.boolean() }),
+    controlBase.extend({ kind: z.enum(["Checkbox", "ToggleButton"]), value: z.boolean() }),
     controlBase.extend({
-      kind: z.enum(["IntSlider", "FloatSlider"]),
-      min: z.number(),
-      max: z.number(),
-      step: z.number().positive(),
-      value: z.number(),
+      kind: z.enum(["IntSlider", "FloatSlider", "BoundedIntText", "BoundedFloatText"]),
+      min: z.number().finite(),
+      max: z.number().finite(),
+      step: z.number().finite().positive(),
+      value: z.number().finite(),
     }),
+    controlBase.extend({ kind: z.literal("IntText"), value: z.number().int().refine(Number.isSafeInteger) }),
+    controlBase.extend({ kind: z.literal("FloatText"), value: z.number().finite() }),
+    controlBase.extend({
+      kind: z.enum(["Dropdown", "RadioButtons", "Select"]),
+      options: z.array(optionValue).min(1).max(256),
+      value: optionValue,
+    }),
+    controlBase.extend({ kind: z.literal("Text"), value: z.string().max(1024) }),
   ])
-  .refine(
-    w =>
-      w.kind === "Checkbox" ||
-      (w.min <= w.value &&
+  .refine(w => {
+    if ("options" in w) return w.options.includes(w.value);
+    if ("min" in w) {
+      return (
+        w.min <= w.value &&
         w.value <= w.max &&
-        (w.kind === "FloatSlider" || [w.min, w.max, w.value, w.step].every(Number.isSafeInteger))),
-  );
+        (w.kind === "FloatSlider" ||
+          w.kind === "BoundedFloatText" ||
+          [w.min, w.max, w.value, w.step].every(Number.isSafeInteger))
+      );
+    }
+    return true;
+  });
 export type WidgetControl = z.infer<typeof widgetControl>;
 export const parameterSetting = z.strictObject({ position: z.number().int().nonnegative(), widget: widgetControl });
 export const notebookVersionSchema = z.strictObject({
@@ -222,7 +243,17 @@ export function editNotebook(
 
 export function parameterSource(control: WidgetControl) {
   const w = widgetControl.parse(control);
-  return w.variable + ".value = " + (typeof w.value === "boolean" ? (w.value ? "True" : "False") : String(w.value));
+  const literal =
+    typeof w.value === "boolean"
+      ? w.value
+        ? "True"
+        : "False"
+      : typeof w.value === "string"
+        ? JSON.stringify(w.value)
+            .replace(/\u2028/g, "\\u2028")
+            .replace(/\u2029/g, "\\u2029")
+        : String(w.value);
+  return w.variable + ".value = " + literal;
 }
 export function insertParameter(original: Uint8Array, after: number, control: WidgetControl, id: string) {
   const doc = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(original));
@@ -254,7 +285,13 @@ export type NotebookEnvironment = {
   version: string;
   packages: string[];
 } & (
-  | { state: "installed"; profileDigest: string; executableDigest: string; planDigest?: string }
+  | {
+      state: "installed";
+      profileDigest: string;
+      executableDigest: string;
+      planDigest?: string;
+      mathlibCached?: boolean;
+    }
   | { state: "missing" | "invalid" }
 );
 export type KernelSession = {
@@ -267,6 +304,7 @@ export type KernelSession = {
 export const batchSchema = z.strictObject({
   live: z.strictObject({ after: z.uuid().nullable(), control: widgetControl.optional() }).optional(),
   engine: z.enum(["python", "lean4", "julia", "r"]).optional(),
+  mathlib: z.boolean().optional(),
   profileDigest: z
     .string()
     .regex(/^[0-9a-f]{64}$/)

@@ -23,6 +23,7 @@ import {
   digest,
   inspectNotebook,
   validateEnvRef,
+  widgetControl,
   type CitationCheck,
   type CustomAcpProfileInput,
   type HostConfigPatch,
@@ -221,33 +222,48 @@ function readOptions(cmd: string, args: string[]): Record<string, unknown> {
 
 async function runCommand(cmd: string, args: string[]) {
   if (cmd === "environment" && (args[1] === "r" || args[1] === "julia")) {
-    const sourceBuild = args[1] === "r" && args[0] === "source" && (args.length === 3 || args.length === 4);
-    const lockPlan = args[0] === "plan" && args[1] === "r" && args.length === 3;
-    const resolveR = args[0] === "resolve" && args[1] === "r" && (args.length === 3 || args.length === 4);
+    const compilers = args[1] === "r" && args.includes("--compilers");
+    const cleanArgs = compilers ? args.filter(a => a !== "--compilers") : args;
+    const sourceBuild =
+      cleanArgs[1] === "r" && cleanArgs[0] === "source" && (cleanArgs.length === 3 || cleanArgs.length === 4);
+    const lockPlan = cleanArgs[0] === "plan" && cleanArgs[1] === "r" && cleanArgs.length === 3;
+    const resolveR =
+      cleanArgs[0] === "resolve" && cleanArgs[1] === "r" && (cleanArgs.length === 3 || cleanArgs.length === 4);
     if (
       lockPlan ||
       resolveR ||
       sourceBuild ||
-      (args[0] === "plan" && args.length === 2) ||
-      (args[0] === "install" && args.length === 3)
+      (cleanArgs[0] === "plan" && cleanArgs.length === 2) ||
+      (cleanArgs[0] === "install" && cleanArgs.length === 3)
     ) {
-      const prepare = args[1] === "r" ? prepareR : prepareJulia;
+      const prepare = cleanArgs[1] === "r" ? prepareR : prepareJulia;
       const controller = new AbortController();
       const cancel = () => controller.abort();
       process.once("SIGINT", cancel);
       process.once("SIGTERM", cancel);
       try {
-        if (lockPlan) return await prepareR(resolveHostDir(), undefined, controller.signal, await readRLock(args[2]));
+        if (lockPlan)
+          return await prepareR(
+            resolveHostDir(),
+            undefined,
+            controller.signal,
+            await readRLock(cleanArgs[2]),
+            undefined,
+            compilers,
+          );
         if (resolveR)
           return await prepareR(
             resolveHostDir(),
             undefined,
             controller.signal,
-            args[3] ? await readRLock(args[3]) : undefined,
-            args[2],
+            cleanArgs[3] ? await readRLock(cleanArgs[3]) : undefined,
+            cleanArgs[2],
+            compilers,
           );
-        if (sourceBuild) return await prepareRSource(resolveHostDir(), args[2], args[3], controller.signal);
-        return await prepare(resolveHostDir(), args[2], controller.signal);
+        if (sourceBuild) return await prepareRSource(resolveHostDir(), cleanArgs[2], cleanArgs[3], controller.signal);
+        if (cleanArgs[1] === "r" && cleanArgs[0] === "plan")
+          return await prepareR(resolveHostDir(), undefined, controller.signal, undefined, undefined, compilers);
+        return await prepare(resolveHostDir(), cleanArgs[2], controller.signal);
       } finally {
         process.off("SIGINT", cancel);
         process.off("SIGTERM", cancel);
@@ -963,10 +979,11 @@ async function runCommand(cmd: string, args: string[]) {
           try {
             value = JSON.parse(raw);
           } catch {
-            throw new ServiceError("INVALID_REQUEST", "Expected a compatible JSON number or boolean");
+            throw new ServiceError("INVALID_REQUEST", "Expected a compatible JSON parameter value");
           }
-          if (widget.kind === "Checkbox" ? typeof value !== "boolean" : typeof value !== "number")
-            throw new ServiceError("INVALID_REQUEST", "Expected a compatible JSON number or boolean");
+          const updated = widgetControl.safeParse({ ...widget, value });
+          if (!updated.success)
+            throw new ServiceError("INVALID_REQUEST", "Expected a compatible JSON parameter value for " + widget.kind);
           return await client.request("notebook.capture", {
             projectId,
             versionId,
@@ -975,8 +992,7 @@ async function runCommand(cmd: string, args: string[]) {
             requestId: randomUUID(),
             parameter: {
               position,
-              widget:
-                widget.kind === "Checkbox" ? { ...widget, value: Boolean(value) } : { ...widget, value: Number(value) },
+              widget: updated.data,
             },
           });
         }
@@ -990,12 +1006,14 @@ async function runCommand(cmd: string, args: string[]) {
           });
         if (action === "result" && versionId && option && !rest.length)
           return await client.request("notebook.result", { projectId, versionId, runId: option });
+        const useMathlib = action === "run" && option === "lean4" && rest[0] === "--mathlib";
+        const cellArgs = useMathlib ? rest.slice(1) : rest;
         if (
-          (action === "run" || (action === "live" && option !== "lean4" && rest.length === 2)) &&
+          (action === "run" || (action === "live" && option !== "lean4" && cellArgs.length === 2)) &&
           versionId &&
           (option === "python" || option === "lean4" || option === "r" || option === "julia") &&
-          rest.length &&
-          (action === "live" ? rest.slice(0, 1) : rest).every(v => /^[1-9][0-9]*$/.test(v))
+          cellArgs.length &&
+          (action === "live" ? cellArgs.slice(0, 1) : cellArgs).every(v => /^[1-9][0-9]*$/.test(v))
         ) {
           const inventory = await client.request("environment.list", { projectId });
           if (!inventory.trusted)
@@ -1008,9 +1026,10 @@ async function runCommand(cmd: string, args: string[]) {
             projectId,
             versionId,
             engine: option,
+            ...(useMathlib ? { mathlib: true } : {}),
             ...(action === "live"
-              ? { live: { after: rest[1] === "new" ? null : rest[1] }, positions: [Number(rest[0]) - 1] }
-              : { positions: rest.map(n => Number(n) - 1) }),
+              ? { live: { after: cellArgs[1] === "new" ? null : cellArgs[1] }, positions: [Number(cellArgs[0]) - 1] }
+              : { positions: cellArgs.map(n => Number(n) - 1) }),
             requestId: randomUUID(),
           });
         }

@@ -1,10 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
-import { normalizeSandboxGrant } from "../../contracts/src/index.ts";
+import { canonical, normalizeSandboxGrant } from "../../contracts/src/index.ts";
 import { cleanupDirectory } from "./snapshot.ts";
-import { prepareLeanAuditSandbox, prepareLeanSandbox } from "./sandbox.ts";
+import { prepareLakeSandbox, prepareLeanAuditSandbox, prepareLeanSandbox } from "./sandbox.ts";
 import { executeSandboxedOnce, sandboxedRunError } from "./sandbox-runner.ts";
+import { fileDigest } from "./archives.ts";
+import { mathlibPlan, stageMathlib } from "./mathlib.ts";
+import { notebookMathlibDriver } from "./lake-windows.ts";
 
 const digest = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const allowed = new Set(["propext", "Classical.choice", "Quot.sound"]);
@@ -361,11 +365,103 @@ export async function runLeanCells(
   stagingRoot: string,
   sources: string[],
   signal?: AbortSignal,
+  mathlib = false,
 ) {
   if (sources.length === 0) throw new Error("Expected at least one Lean cell");
   const normalized = sources.map(s => s.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n"));
   const source = normalized.join("\n");
-  const { exe: _exe, oleanBytes: _olean, ...result } = await compileLean(installation, { source, stagingRoot, signal });
+  let result: {
+    error: string | null;
+    exitCode: number | null;
+    elapsedMs: number;
+    sandbox: string;
+    sourceDigest: string;
+    leanVersion: string;
+    executableSha256: string;
+    stdout: string;
+    stderr: string;
+    environmentDigest?: string;
+  };
+  if (mathlib) {
+    signal?.throwIfAborted();
+    if (Buffer.byteLength(source) > 1024 * 1024 || source.includes("\0")) throw new Error("Invalid Lean input");
+    const exe = validateLeanExe(installation);
+    const root = fs.realpathSync(installation.prefix);
+    const suffix = process.platform === "win32" ? ".exe" : "";
+    const lakeExe = path.join(root, "bin", "lake" + suffix);
+    const lakeSha = (await fsp.readFile(path.join(root, "lake.sha256"), "utf8")).trim();
+    if ((await fsp.realpath(lakeExe)) !== lakeExe || (await fileDigest(lakeExe, signal)) !== lakeSha) {
+      throw new Error("Toolchain mismatch: lake");
+    }
+    const grant = normalizeSandboxGrant({
+      requireOsSandbox: true,
+      network: "deny",
+      requiredControls: ["fs-ro-inputs", "fs-staging-only", "net-deny", "proc-tree-kill"],
+      timeoutMs: 600000,
+      maxProcesses: 32,
+      maxMemoryMiB: 3072,
+      maxOutputBytes: 4194304,
+    });
+    const attemptDir = await fsp.mkdtemp(path.join(stagingRoot, "lean-nb-mathlib-"));
+    try {
+      const [attemptIn, attemptOut, attemptTmp] = ["in", "out", "tmp"].map(n => path.join(attemptDir, n));
+      for (const d of [attemptIn, attemptOut, attemptTmp]) await fsp.mkdir(d);
+      const entry = "NotebookCells.lean";
+      const lakeToml = 'name = "notebook"\n[[lean_lib]]\nname = "NotebookCells"\n';
+      const toolchain = "leanprover/lean4:v" + installation.version + "\n";
+      await fsp.writeFile(path.join(attemptIn, entry), source + "\n", { flag: "wx" });
+      await fsp.writeFile(path.join(attemptIn, "lakefile.toml"), lakeToml, { flag: "wx" });
+      await fsp.writeFile(path.join(attemptOut, "lakefile.toml"), lakeToml, { flag: "wx" });
+      await fsp.writeFile(path.join(attemptIn, "lean-toolchain"), toolchain, { flag: "wx" });
+      await fsp.writeFile(path.join(attemptOut, "lean-toolchain"), toolchain, { flag: "wx" });
+      await stageMathlib(stagingRoot, attemptIn, [entry, "lakefile.toml", "lean-toolchain"], signal);
+      const driver = "_adept-notebook-mathlib.lean";
+      await fsp.writeFile(path.join(attemptIn, driver), notebookMathlibDriver, { flag: "wx" });
+      const spec = prepareLakeSandbox(
+        {
+          entrypointLogical: driver,
+          scriptArgs: [entry],
+          attemptDir,
+          attemptIn,
+          attemptOut,
+          attemptTmp,
+          grant,
+          extraEnv: { LEAN_NUM_THREADS: "1" },
+        },
+        lakeExe,
+        installation.version,
+        exe,
+      );
+      const start = performance.now();
+      const res = await executeSandboxedOnce(spec, grant, signal);
+      const plan = mathlibPlan();
+      result = {
+        error: sandboxedRunError(res),
+        exitCode: res.exitCode,
+        elapsedMs: Math.round(performance.now() - start),
+        sandbox: res.sandbox.driver,
+        sourceDigest: digest(source),
+        leanVersion: installation.version,
+        executableSha256: installation.executableSha256,
+        stdout: res.stdout.toString("utf8"),
+        stderr: res.stderr.toString("utf8"),
+        environmentDigest: digest(canonical([installation.version, installation.executableSha256, plan.planDigest])),
+      };
+    } finally {
+      await fsp.rm(attemptDir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  } else {
+    const {
+      exe: _exe,
+      oleanBytes: _olean,
+      ...compiled
+    } = await compileLean(installation, {
+      source,
+      stagingRoot,
+      signal,
+    });
+    result = compiled;
+  }
   let next = 1;
   const rows = normalized.map((text, i) => {
     const line = next;
@@ -410,6 +506,8 @@ export async function runLeanCells(
     status: "unchecked",
     elapsedMs: result.elapsedMs,
     executableDigest: result.executableSha256,
+    ...(result.environmentDigest ? { environmentDigest: result.environmentDigest } : {}),
+    ...(mathlib ? { mathlib: true } : {}),
     leanVersion: result.leanVersion,
     sourceDigest: result.sourceDigest,
     sandbox: result.sandbox,

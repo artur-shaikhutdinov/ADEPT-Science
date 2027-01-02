@@ -49,6 +49,7 @@ export function NotebookBatch({
   const [snapshot, setSnapshot] = React.useState("");
   const [captured, setCaptured] = React.useState<NotebookVersion>();
   const [engine, setEngine] = React.useState<NotebookEnvironment["engine"]>("python");
+  const [useMathlib, setUseMathlib] = React.useState(false);
   const [rows, setRows] = React.useState<NotebookRun[]>([]);
   const [selected, setSelected] = React.useState<string>();
   const [result, show] = React.useState<NotebookRun>();
@@ -180,6 +181,7 @@ export function NotebookBatch({
       const item = await rpc("notebook.run", {
         versionId,
         engine,
+        ...(engine === "lean4" && useMathlib ? { mathlib: true } : {}),
         profileDigest: profile.profileDigest,
         requestId: crypto.randomUUID(),
         positions: batch,
@@ -271,6 +273,18 @@ export function NotebookBatch({
         </select>
       </label>
       <p>{t(engine === "lean4" ? "notebook.leanClean" : "notebook.clean")}</p>
+      {engine === "lean4" && (
+        <label>
+          <input
+            type="checkbox"
+            data-testid="notebook-lean-mathlib"
+            checked={useMathlib && profile?.state === "installed" && !!profile.mathlibCached}
+            disabled={busy || !!running || profile?.state !== "installed" || !profile.mathlibCached}
+            onChange={e => setUseMathlib(e.target.checked)}
+          />{" "}
+          {t("notebook.useMathlib")}
+        </label>
+      )}
       <button onClick={() => refresh(n => n + 1)}>{t("notebook.refresh")}</button>
       {inventory?.trusted && projectId && (
         <NotebookEnvironmentManager
@@ -637,18 +651,68 @@ function Parameter({
       </legend>
       <label>
         {setting.variable}
-        {setting.kind === "Checkbox" ? (
+        {setting.kind === "Checkbox" || setting.kind === "ToggleButton" ? (
           <input type="checkbox" checked={setting.value} onChange={e => set({ ...setting, value: e.target.checked })} />
-        ) : (
+        ) : setting.kind === "IntSlider" || setting.kind === "FloatSlider" ? (
+          <>
+            <input
+              type="range"
+              min={setting.min}
+              max={setting.max}
+              step={setting.step}
+              value={setting.value}
+              onChange={e => set({ ...setting, value: e.target.valueAsNumber })}
+            />{" "}
+            <span>{setting.value}</span>
+          </>
+        ) : setting.kind === "BoundedIntText" || setting.kind === "BoundedFloatText" ? (
           <input
-            type="range"
+            type="number"
             min={setting.min}
             max={setting.max}
             step={setting.step}
             value={setting.value}
-            onChange={e => set({ ...setting, value: e.target.valueAsNumber })}
+            onChange={e => {
+              const next = e.target.valueAsNumber;
+              if (Number.isFinite(next) && next >= setting.min && next <= setting.max) {
+                set({ ...setting, value: setting.kind === "BoundedIntText" ? Math.trunc(next) : next });
+              }
+            }}
           />
-        )}
+        ) : setting.kind === "IntText" || setting.kind === "FloatText" ? (
+          <input
+            type="number"
+            step={setting.kind === "IntText" ? 1 : "any"}
+            value={setting.value}
+            onChange={e => {
+              const next = e.target.valueAsNumber;
+              if (Number.isFinite(next)) {
+                set({ ...setting, value: setting.kind === "IntText" ? Math.trunc(next) : next });
+              }
+            }}
+          />
+        ) : setting.kind === "Dropdown" || setting.kind === "RadioButtons" || setting.kind === "Select" ? (
+          <select
+            value={String(Math.max(0, setting.options.indexOf(setting.value)))}
+            onChange={e => {
+              const chosen = setting.options[Number(e.target.value)];
+              if (chosen !== undefined) set({ ...setting, value: chosen });
+            }}
+          >
+            {setting.options.map((opt, idx) => (
+              <option key={idx} value={String(idx)}>
+                {String(opt)}
+              </option>
+            ))}
+          </select>
+        ) : setting.kind === "Text" ? (
+          <input
+            type="text"
+            maxLength={1024}
+            value={setting.value}
+            onChange={e => set({ ...setting, value: e.target.value })}
+          />
+        ) : null}
       </label>
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{parameterSource(setting)}</pre>
       {update && <button onClick={() => update(setting)}>{t("notebook.applyLive")}</button>}

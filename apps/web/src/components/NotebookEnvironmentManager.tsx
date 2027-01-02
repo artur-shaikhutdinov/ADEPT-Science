@@ -16,6 +16,7 @@ export function NotebookEnvironmentManager({
   const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
   const manage = window.adeptDesktop?.environment;
   const [reply, display] = React.useState<EnvironmentReply>();
+  const [compilers, setCompilers] = React.useState(false);
   const [busy, setBusy] = React.useState<string>();
   const [error, fail] = React.useState(false);
   const operation = React.useRef<string | undefined>(undefined);
@@ -65,7 +66,11 @@ export function NotebookEnvironmentManager({
           {t("notebook.versions")}
         </button>
       )}
-      <button data-testid="environment-plan" disabled={!!busy} onClick={() => void send({ kind: "plan" })}>
+      <button
+        data-testid="environment-plan"
+        disabled={!!busy}
+        onClick={() => void send(engine === "r" && compilers ? { kind: "plan", compilers: true } : { kind: "plan" })}
+      >
         {t("notebook.plan")}
       </button>
       {engine === "lean4" && (
@@ -76,7 +81,21 @@ export function NotebookEnvironmentManager({
       {reply?.kind === "cached" && <p role="status">{t("notebook.mathlibReady")}</p>}
       {engine === "r" && (
         <>
-          <button data-testid="environment-renv" disabled={!!busy} onClick={() => void send({ kind: "renv" })}>
+          <label>
+            <input
+              type="checkbox"
+              data-testid="environment-r-compilers"
+              checked={compilers}
+              disabled={!!busy}
+              onChange={e => setCompilers(e.target.checked)}
+            />{" "}
+            {t("notebook.rCompilers")}
+          </label>
+          <button
+            data-testid="environment-renv"
+            disabled={!!busy}
+            onClick={() => void send(compilers ? { kind: "renv", compilers: true } : { kind: "renv" })}
+          >
             {t("notebook.renv")}
           </button>
           <button data-testid="environment-source" disabled={!!busy} onClick={() => void send({ kind: "source" })}>
@@ -92,6 +111,7 @@ export function NotebookEnvironmentManager({
           <p>{t("notebook.rSourceInfo")}</p>
           <p>
             R {reply.runtime} · SHA-256 {reply.profileDigest}
+            {reply.compiler ? " · " + reply.compiler : ""}
           </p>
           <details>
             <summary>{reply.inventory.length} · SHA-256</summary>
