@@ -29,6 +29,8 @@ import {
 } from "../../../../packages/contracts/src/index.ts";
 import { assertFullPath } from "../../../../packages/execution/src/index.ts";
 import { moveSnapshot } from "../data.ts";
+import { getProjectReadOnlyState } from "../dataLinks.ts";
+import type { TransferCoordinator } from "../project-transfer.ts";
 import {
   subscribeAfterAnswer,
   unsubscribe,
@@ -59,6 +61,7 @@ export type ProjectsHost = ProjectHost<"projectId" | "project" | "journalSubs" |
   /** Finds a file that ships with the app. Only `host.ts` can: it looks from its own place in the source or the bundle. */
   resolveAppAsset: (relPath: string) => string;
   manageEnvironment?: ReturnType<typeof environmentManager>;
+  transfers: Pick<TransferCoordinator, "plan" | "start" | "status" | "cancel" | "report">;
 };
 
 export function projectsHandlers(host: ProjectsHost) {
@@ -87,12 +90,14 @@ export function projectsHandlers(host: ProjectsHost) {
           }
           throw error;
         }
+        const ro = getProjectReadOnlyState(rt.project);
         return {
           projectId: rt.projectId,
           root: rt.root,
           sequence: rt.project.events.length,
           summary: rt.project.summary(),
           trusted: rt.trusted,
+          ...(ro.readOnly ? { readOnly: true, readOnlyReason: ro.readOnlyReason } : {}),
         };
       },
       "host.projects.close": ({ projectId }) => host.closeProject(projectId),
@@ -129,6 +134,11 @@ export function projectsHandlers(host: ProjectsHost) {
         assertFullPath("dest path", dest);
         return moveSnapshot(src, dest);
       },
+      "project.transfer.plan": (params, call) => host.transfers.plan(params, call),
+      "project.transfer.start": (params, call) => host.transfers.start(params, call),
+      "project.transfer.status": (params, call) => host.transfers.status(params, call),
+      "project.transfer.cancel": (params, call) => host.transfers.cancel(params, call),
+      "project.transfer.report": (params, call) => host.transfers.report(params, call),
       "environment.manage": ({ projectId, command }) =>
         manage(host.getHostDir(), projectId, command, () => {
           if (!host.requireProject(projectId).trusted)

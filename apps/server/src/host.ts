@@ -5,7 +5,13 @@ import { worktreeBusy } from "./worktrees.ts";
 import { skillBusy } from "./skills.ts";
 import { environmentManager } from "./environment-manager.ts";
 import { cancelDataForHostStop, recoverDataStaging, hasActiveData } from "./data.ts";
-import { setHostKey } from "./dataLinks.ts";
+import {
+  assertProjectWritable,
+  getProjectReadOnlyState,
+  refreshProjectReadOnlyState,
+  setHostKey,
+} from "./dataLinks.ts";
+import { TransferCoordinator } from "./project-transfer.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
 import * as fs from "node:fs";
 import http from "node:http";
@@ -28,6 +34,7 @@ import {
   resolveHostDir,
   rpcMethods,
   ServiceError,
+  TRANSFER_PROGRESS_TOPIC,
   type ChatsSaving,
   type EventRecord,
   type HostConfig,
@@ -232,6 +239,141 @@ const WRITES_AFTER_WAIT = new Set([
  */
 const HOST_STOP_LIMIT_MS = 5000;
 
+/**
+ * Project-scoped RPC methods permitted while a project is in read-only `EXTERNAL_DATA_MISSING` mode
+ * (inspection, viewing, export, verification, close, trust management, and verified local dataset rebind).
+ * Any project-scoped method outside this allowlist fails closed with `EXTERNAL_DATA_MISSING`.
+ */
+const READ_ONLY_PROJECT_METHODS = new Set<RpcMethod>([
+  "host.projects.close",
+  "host.projects.trust.set",
+  "project.inspect",
+  "project.export",
+  "project.exportDirectory",
+  "journal.subscribe",
+  "journal.receipt",
+  "journal.verify",
+  "dataset.list",
+  "dataset.history",
+  "dataset.get",
+  "table.describe",
+  "dataset.verify",
+  "dataset.relink",
+  // Checked inside data.ts after `local_only` validation so WS path errors keep `INVALID_REQUEST`.
+  "dataset.import.begin",
+  "dataset.import.preview",
+  "dataset.import.cancel",
+  "table.query",
+  "table.statistics",
+  "plot.query",
+  "plot.nearest",
+  "calibration.preview",
+  "data.export",
+  "data.operation.get",
+  "data.operation.cancel",
+  "graph.artifacts.list",
+  "graph.artifact.describe",
+  "graph.artifact.lineage",
+  "graph.artifact.get",
+  "project.evidence",
+  "graph.evidence.get",
+  "graph.impact",
+  "graph.snapshot",
+  "graph.query",
+  "graph.node.get",
+  "graph.lineage.get",
+  "graph.compare",
+  "graph.compare.v2",
+  "graph.epistemic.list",
+  "graph.epistemic.get",
+  "graph.epistemic.history",
+  "comparison.prepare",
+  "comparison.resolve",
+  "comparison.cancel",
+  "comparison.page",
+  "comparison.export",
+  "comparison.release",
+  "comparison.snapshot.list",
+  "comparison.snapshot.get",
+  "comparison.snapshot.verify",
+  "comparison.snapshot.sources",
+  "library.search",
+  "citation.list",
+  "citation.get",
+  "citation.history",
+  "citation.exportBibTeX",
+  "citation.import.preview",
+  "library.attachment.list",
+  "library.attachment.materials",
+  "library.attachment.open",
+  "library.attachment.verify",
+  "publication.list",
+  "publication.get",
+  "manuscript.document.list",
+  "manuscript.document.get",
+  "manuscript.validate",
+  "manuscript.impact",
+  "manuscript.binding.list",
+  "manuscript.revision.list",
+  "manuscript.revision.get",
+  "manuscript.revision.diff",
+  "manuscript.draft.get",
+  "manuscript.export.source",
+  "manuscript.list",
+  "manuscript.get",
+  "manuscript.history",
+  "manuscript.export.preview",
+  "tex.cancel",
+  "notebook.session",
+  "environment.list",
+  "notebook.runs",
+  "notebook.result",
+  "notebook.history",
+  "notebook.read",
+  "notebook.cancel",
+  "notebook.discard",
+  "science.lean.latest",
+  "thread.list",
+  "thread.history",
+  "workspace.files.list",
+  "workspace.files.read",
+  "workspace.git.status",
+  "workspace.diff.turn",
+  "worktree.list",
+  "worktree.preview",
+  "worktree.diff",
+  "worktree.checkpoints",
+  "worktree.git.preview",
+  "skill.list",
+  "skill.pins",
+  "skill.policies",
+  "harness.approval.list",
+  "harness.plan.list",
+  "harness.events.subscribe",
+  "harness.session.list",
+  "harness.session.close",
+  "harness.wire.read",
+  "harness.wire.subscribe",
+  "terminal.list",
+  "terminal.close",
+  "review.packet.preview",
+  "exec.run.status",
+  "exec.run.logs",
+  "exec.run.cancel",
+  "exec.sandbox.probe",
+  "jobs.status",
+  "jobs.lines",
+  "jobs.cancel",
+  "zotero.search",
+  "zotero.collections",
+  "zotero.changes",
+  "zotero.material.list",
+  "zotero.pdf.list",
+  "zotero.sync.preview",
+  "zotero.sync.cancel",
+  "zotero.sync.receipt",
+]);
+
 /** Whether the project has work that closing it would break off. The user has to wait for it or cancel it first. */
 const isBusy = (rt: ProjectRuntime) =>
   kernelBusy(rt.project) ||
@@ -275,6 +417,7 @@ export class HostServer {
   private readonly registry: ProjectRegistryStore;
   private readonly trust: ProjectTrustStore;
   private readonly envManager = environmentManager();
+  private readonly transfers: TransferCoordinator;
   private restoreReport: HostRestoreReport = { at: null, skipped: [] };
   /** `available` of closed recents, keyed by root key and projectId; filled off the event loop (FUN-03). */
   private readonly recentAvailability = new Map<string, { available: boolean; checkedAt: number }>();
@@ -334,6 +477,47 @@ export class HostServer {
       path.join(this.hostDir, "zotero-receipts.sqlite"),
     );
     this.keychain = options.keychain ?? new OsKeychainStore(this.hostDir);
+    this.transfers = new TransferCoordinator({
+      hostDir: this.hostDir,
+      requireProject: id => this.requireProject(id),
+      findProjectById: id => this.projects.get(id),
+      openProject: (root, opts, remember) => this.openProject(root, opts, remember),
+      closeProject: id => this.closeProject(id),
+      broadcastProgress: progress => {
+        for (const c of this.clients) {
+          if (!c.authenticated) continue;
+          try {
+            c.send({
+              kind: "evt",
+              streamId: progress.operationId,
+              topic: TRANSFER_PROGRESS_TOPIC,
+              provisional: true,
+              payload: progress,
+            });
+          } catch {
+            // A disconnected client must not interrupt progress delivery to other clients.
+          }
+        }
+      },
+      isHostClosing: () => this.closed,
+    });
+    this.projectMethods = projectsHandlers({
+      getHostDir: () => this.hostDir,
+      ...this.handlerHost,
+      openProject: (root, opts) => this.openProject(root, opts),
+      closeProject: id => this.closeProject(id),
+      setProjectTrust: (id, trusted) => this.setProjectTrust(id, trusted),
+      listProjectsSummary: () => this.listProjectsSummary(),
+      listRecentProjects: () => this.listRecentProjects(),
+      setRecentAvailability: (root, id, available) => this.setRecentAvailability(root, id, available),
+      restoreReport: () => this.restoreReport,
+      registryError: () => this.registry.error,
+      readInbox: () => this.readInbox(),
+      inboxSubs: this.inboxSubs,
+      resolveAppAsset: appFile,
+      manageEnvironment: this.envManager,
+      transfers: this.transfers,
+    });
 
     // Last: a family gets the stores themselves, so all of them must be there.
     const settings = settingsHandlers({
@@ -404,6 +588,7 @@ export class HostServer {
 
   /** Opens the ports. If it fails, one of them can be open and the lock is still held: call `close()`. */
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
+    this.transfers.recoverOnStartup();
     const ws = await createLoopbackWsServer(peer => this.attachWsClient(peer), {
       staticWebDir: this.options.staticWebDir,
       port: this.options.wsPort,
@@ -412,6 +597,7 @@ export class HostServer {
     this.wsUrl = ws.url;
     this.httpUrl = ws.httpUrl;
     this.wsPort = ws.port;
+    this.attachTransferHttpRoutes(ws.server, ws.port);
 
     await this.openSocket();
     fs.writeFileSync(
@@ -485,10 +671,28 @@ export class HostServer {
     return [this.token, ...[...this.projects.values()].flatMap(rt => rt.harness.secrets())];
   }
 
+  /** Mounts bounded streaming HTTP `/transfer/*` upload/download routes ahead of static serving. */
+  private attachTransferHttpRoutes(server: http.Server, port: number) {
+    const defaultListeners = server.listeners("request") as Array<
+      (req: http.IncomingMessage, res: http.ServerResponse) => void
+    >;
+    server.removeAllListeners("request");
+    server.on("request", (req, res) => {
+      if (this.transfers.handleHttpRequest(req, res, port, this.token)) return;
+      for (const listener of defaultListeners) listener(req, res);
+    });
+  }
+
   /** Whether closing the host would break something off. */
   private hasActiveWork() {
-    return [...this.projects.values()].some(
-      rt => isBusy(rt) || rt.terminals.list().some(({ state }) => state === "running"),
+    return (
+      this.transfers.hasActiveTransfer() ||
+      [...this.projects.values()].some(
+        rt =>
+          isBusy(rt) ||
+          this.transfers.hasActiveTransfer(rt.projectId) ||
+          rt.terminals.list().some(({ state }) => state === "running"),
+      )
     );
   }
 
@@ -667,6 +871,7 @@ export class HostServer {
     }
     this.registry.dropOpen(skipped);
     this.restoreReport = { at: new Date().toISOString(), skipped };
+    this.transfers.recoverOnStartup();
     return this.restoreReport;
   }
 
@@ -755,6 +960,7 @@ export class HostServer {
   private listProjectsSummary() {
     return [...this.projects.values()].map(rt => {
       const sampleKind = this.sampleKindOf(rt.root);
+      const ro = getProjectReadOnlyState(rt.project);
       return {
         projectId: rt.projectId,
         root: rt.root,
@@ -765,6 +971,7 @@ export class HostServer {
         activeTurns: rt.harness.hasActiveTurns(),
         pendingInboxCount: this.inboxFor(rt).length,
         trusted: rt.trusted,
+        ...(ro.readOnly ? { readOnly: true, readOnlyReason: ro.readOnlyReason } : {}),
       };
     });
   }
@@ -912,6 +1119,7 @@ export class HostServer {
   private startRuntime(project: Project, resolved: string): ProjectRuntime {
     setHostKey(project, this.runKey);
     recoverDataStaging(project);
+    refreshProjectReadOnlyState(project);
     const gitOptionsFor = (wsRoot: string): GitRunnerOptions => {
       let trustedWorkspace = false;
       if (this.trust.isTrusted(resolved, project.projectId)) {
@@ -1068,8 +1276,11 @@ export class HostServer {
 
   async closeProject(projectIdOrRoot: string) {
     const rt = this.requireProject(projectIdOrRoot);
-    if (isBusy(rt)) {
-      throw new ServiceError("ATTEMPT_ACTIVE", "Active runs or harness turns must finish or be cancelled first");
+    if (isBusy(rt) || this.transfers.hasActiveTransfer(rt.projectId)) {
+      throw new ServiceError(
+        "ATTEMPT_ACTIVE",
+        "Active runs, transfers, or harness turns must finish or be cancelled first",
+      );
     }
     // Detach synchronously before awaiting harness.closeAll() so concurrent RPCs
     // cannot start new work on a project that is being closed.
@@ -1100,22 +1311,7 @@ export class HostServer {
     requireProject: (id: unknown) => this.requireProject(id),
     science: this.science,
   };
-  private readonly projectMethods = projectsHandlers({
-    getHostDir: () => this.hostDir,
-    ...this.handlerHost,
-    openProject: (root, options) => this.openProject(root, options),
-    closeProject: id => this.closeProject(id),
-    setProjectTrust: (id, trusted) => this.setProjectTrust(id, trusted),
-    listProjectsSummary: () => this.listProjectsSummary(),
-    listRecentProjects: () => this.listRecentProjects(),
-    setRecentAvailability: (root, id, available) => this.setRecentAvailability(root, id, available),
-    restoreReport: () => this.restoreReport,
-    registryError: () => this.registry.error,
-    readInbox: () => this.readInbox(),
-    inboxSubs: this.inboxSubs,
-    resolveAppAsset: appFile,
-    manageEnvironment: this.envManager,
-  });
+  private readonly projectMethods: ReturnType<typeof projectsHandlers>;
   private readonly exec = execHandlers(this.handlerHost);
 
   /** The methods of the host itself. `host.hello` is in `dispatch`, before the authentication check. */
@@ -1133,7 +1329,11 @@ export class HostServer {
       inboxCount: this.listInbox().length,
     }),
     "host.shutdown": () => {
-      if (this.envManager.busy() || [...this.projects.values()].some(isBusy))
+      if (
+        this.envManager.busy() ||
+        this.transfers.hasActiveTransfer() ||
+        [...this.projects.values()].some(rt => isBusy(rt) || this.transfers.hasActiveTransfer(rt.projectId))
+      )
         throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
       setImmediate(() => void this.close());
       return { stopping: true };
@@ -1149,9 +1349,14 @@ export class HostServer {
     if (localOnly !== undefined && call.conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", localOnly);
     // PROJECT_NOT_OPEN comes before INVALID_REQUEST: the web client keeps a review for a closed project in its outbox and
     // sends it again later, but drops one that the host calls invalid.
-    if ("projectId" in rpcMethods[method].params.shape) this.requireProject(meta?.projectId ?? params?.projectId);
+    const projectTarget =
+      "projectId" in rpcMethods[method].params.shape ? this.requireProject(meta?.projectId ?? params?.projectId) : null;
+    const checkedParams = parseRpcParams(method, params, meta);
+    if (projectTarget && !READ_ONLY_PROJECT_METHODS.has(method)) {
+      assertProjectWritable(projectTarget.project);
+    }
     const handler: RpcHandlers[M] = this.rpcHandlers[method];
-    return handler(parseRpcParams(method, params, meta), call);
+    return handler(checkedParams, call);
   }
 
   private async dispatch(conn: ClientConn, req: RpcReqFrame): Promise<unknown> {
@@ -1208,6 +1413,7 @@ export class HostServer {
     const deadline = performance.now() + HOST_STOP_LIMIT_MS;
     await Promise.all([
       this.envManager.stop(deadline),
+      this.transfers.cancelAllForHostStop(deadline),
       ...[...this.projects.values()].flatMap(rt => [
         rt.supervisor.cancelAllForHostStop(deadline),
         rt.jobs.cancelForHostStop(deadline),

@@ -90,7 +90,13 @@ import {
   type TypedArtifactRef,
 } from "../../../packages/contracts/src/index.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
-import { linkDataFile, linkedDataFile } from "./dataLinks.ts";
+import {
+  assertProjectWritable,
+  linkDataFile,
+  linkedDataFile,
+  refreshProjectReadOnlyState,
+  resolvedExternalDataFile,
+} from "./dataLinks.ts";
 import type { RpcParams, RpcResult } from "./rpc-params.ts";
 import { endsWithin } from "../../../packages/execution/src/index.ts";
 import { REQUEST_PER_FILE, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
@@ -436,15 +442,29 @@ async function indexArgs(p: Project, d: TableSource, verify = false) {
   fs.mkdirSync(dir, { recursive: true });
   const db = path.join(dir, d.digest + "-" + digest(canonical([d.options, d.columns])) + ".sqlite");
   let file = cas(p, d.digest);
+  let fromEmbeddedCas = false;
   if (!d.packaged) {
     const linked = linkedDataFile(p, d.digest);
-    if (!linked || !fs.existsSync(linked)) throw new ServiceError("EXTERNAL_DATA_MISSING", "Relink dataset");
-    file = linked;
+    if (linked) {
+      if (!fs.existsSync(linked)) throw new ServiceError("EXTERNAL_DATA_MISSING", "Relink dataset");
+      file = linked;
+    } else {
+      const resolved = resolvedExternalDataFile(p, d.digest);
+      if (!resolved || !fs.existsSync(resolved)) throw new ServiceError("EXTERNAL_DATA_MISSING", "Relink dataset");
+      file = resolved;
+      fromEmbeddedCas = resolved === cas(p, d.digest);
+    }
   }
   if (!fs.existsSync(file))
-    throw new ServiceError(d.packaged ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING", "Dataset missing");
+    throw new ServiceError(
+      d.packaged || fromEmbeddedCas ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING",
+      "Dataset missing",
+    );
   if ((!fs.existsSync(db) || verify) && (await hash(file)) !== d.digest)
-    throw new ServiceError(d.packaged ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING", "Changed dataset");
+    throw new ServiceError(
+      d.packaged || fromEmbeddedCas ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING",
+      "Changed dataset",
+    );
   const parts: string[] = [];
   if (d.blocks) {
     if (!fs.existsSync(db) || verify) {
@@ -661,6 +681,7 @@ export async function dataRpc(
     if (method.endsWith("begin")) {
       const token = uid();
       if (q.file && !local) wrongImport("local_only", "Local only");
+      assertProjectWritable(p);
       const file = q.file ? path.resolve(q.file) : path.join(p.dir, token + ".upload");
       if (!q.file) fs.writeFileSync(file, "", { flag: "wx" });
       uploads.set(token, { project: p, file, local: !!q.file });
@@ -731,9 +752,18 @@ export async function dataRpc(
     invalid("Select current dataset revision");
   if (method === "dataset.relink") {
     if (!local || d.packaged) invalid("Cannot relink");
+    const lst = await fp.lstat(q.file).catch(() => null);
+    if (!lst || lst.isSymbolicLink() || !lst.isFile())
+      wrongFile("contents", "Cannot relink: the file has other contents than the dataset", q.file);
+    if ("bytes" in d && typeof d.bytes === "number" && lst.size !== d.bytes)
+      wrongFile("contents", "Cannot relink: the file has other contents than the dataset", q.file);
     if ((await hash(q.file)) !== d.digest)
       wrongFile("contents", "Cannot relink: the file has other contents than the dataset", q.file);
     linkDataFile(p, d.digest, q.file);
+    // Full re-verification before lifting read-only EXTERNAL_DATA_MISSING lock (Doc 51 §4.1);
+    // ProjectTrustStore is never modified here.
+    p.verify();
+    refreshProjectReadOnlyState(p);
     return true;
   }
   if (method === "dataset.get" || method === "table.describe") return d;
