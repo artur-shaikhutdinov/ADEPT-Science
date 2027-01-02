@@ -465,6 +465,7 @@ export function DeskProvider({
           createPortal(
             <NotebookInspection
               trace={trace}
+              visible={current?.left.kind === "notebook"}
               projectId={pid}
               locale={locale}
               rpc={pid && client ? requestsOf(client, pid) : undefined}

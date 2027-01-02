@@ -19,6 +19,7 @@ import { Maximize2, Minimize2, ScanSearch } from "lucide-react";
 import type { GraphSnapshot } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale, type MessageKey } from "../i18n/index.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
+import { errorText } from "../lib/errorText.ts";
 import type { Params } from "../lib/dispatcher.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import type { GraphViewportState } from "../lib/scientificSelection.ts";
@@ -677,7 +678,7 @@ export function ProvenanceGraph(props: Props) {
                 name("");
                 notify(t("common.saved"));
               } catch (e) {
-                notify(String(e));
+                notify(errorText(t, e));
               }
             }}
           >

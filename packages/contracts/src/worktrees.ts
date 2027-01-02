@@ -40,6 +40,7 @@ export const applySelectionSchema = z.strictObject({
       }),
     )
     .max(512)
+    .refine(xs => new Set(xs.map(c => c.path)).size === xs.length)
     .optional(),
   worktreeId: z.uuid(),
   reviewDigest: sha256Schema,
@@ -121,11 +122,21 @@ export const gitIntent = gitApproval.extend({
   base: worktreePreviewSchema.shape.head,
   parent: worktreePreviewSchema.shape.head,
   target: worktreePreviewSchema.shape.head,
-  ref: z.string().regex(/^refs\/heads\//),
-  objects: z.array(sha256Schema),
+  ref: z
+    .string()
+    .max(256)
+    .regex(/^refs\/heads\/[^\x00-\x1f\x7f ~^:?*[\\]+$/)
+    .refine(r => !r.includes("..") && !r.endsWith(".") && !r.endsWith(".lock")),
+  objects: z.array(sha256Schema).max(4096),
   diff: sha256Schema,
-  files: z.array(checkpointEntrySchema),
+  files: z.array(checkpointEntrySchema).max(4096),
   primaryIndex: sha256Schema,
+});
+export const worktreeGitCompletedSchema = z.strictObject({
+  intentId: z.uuid(),
+  aborted: z.boolean().optional(),
+  reviewDigest: sha256Schema.optional(),
+  commit: worktreePreviewSchema.shape.head.optional(),
 });
 export type GitPlan = GitApproval & {
   recovery?: "complete" | "rollback";

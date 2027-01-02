@@ -1,6 +1,10 @@
 import { LiveKernel, LiveKernelLimitError } from "../../../packages/execution/src/live-kernel.ts";
 import type { KernelSession } from "../../../packages/contracts/src/index.ts";
-import { nativeEnvironment, nativeProfile, runNativeCells } from "../../../packages/execution/src/native-cells.ts";
+import {
+  nativeEnvironment,
+  nativeProfileByDigest,
+  runNativeCells,
+} from "../../../packages/execution/src/native-cells.ts";
 import path from "node:path";
 import fs from "node:fs";
 import { runLeanCells } from "../../../packages/execution/src/lean.ts";
@@ -417,8 +421,9 @@ export function startBatch(p: Project, hostDir: string, requestId: string, input
   } else if (batch.engine === "r" || batch.engine === "julia") {
     const engine = batch.engine;
     if (!batch.profileDigest) throw new ServiceError("CONFIG_CONFLICT", "Pinned native kernel required");
+    const pinnedDigest = batch.profileDigest;
     execute = async signal => {
-      const { profile, source, profileDigest, program } = await nativeProfile(hostDir, engine);
+      const { profile, source, profileDigest, program } = await nativeProfileByDigest(hostDir, engine, pinnedDigest);
       requireProfile(batch, profileDigest);
       return runNativeCells(
         hostDir,

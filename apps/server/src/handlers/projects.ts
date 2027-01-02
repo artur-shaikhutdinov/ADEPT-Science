@@ -121,6 +121,7 @@ export function projectsHandlers(host: ProjectsHost) {
       "project.exportDirectory": ({ projectId, dest }) => {
         const project = host.requireProject(projectId).project;
         assertFullPath("dest path", dest);
+        project.assertHealthy();
         return moveSnapshot(project.dir, dest, project);
       },
       "project.importDirectory": ({ src, dest }) => {

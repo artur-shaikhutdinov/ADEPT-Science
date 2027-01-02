@@ -30,7 +30,10 @@ declare global {
       bootstrap: () => Promise<BootstrapConfig>;
       /** Starts a host in place of one that has failed. Use `nextHost()`. */
       nextHost?: (failedHostId: string, byUser: boolean) => Promise<DesktopAnswer<void>>;
-      skillLibrary?: (projectId: string, command: SkillLibraryCommand) => Promise<DesktopAnswer<SkillLibraryReply>>;
+      skillLibrary?: (
+        projectId: string,
+        command: SkillLibraryCommand | { kind: "preview"; id: string; remote?: string; allowCopy: boolean },
+      ) => Promise<DesktopAnswer<SkillLibraryReply>>;
       environment?: (projectId: string, command: EnvironmentCommand) => Promise<DesktopAnswer<EnvironmentReply>>;
       pickProject: () => Promise<string | null>;
       /** Use the functions of `lib/desktopLibrary.ts` for these four, which throw the failure. */

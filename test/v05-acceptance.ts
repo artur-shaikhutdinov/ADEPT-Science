@@ -410,8 +410,8 @@ try {
     const libraryHead = libraryGit("rev-parse", "HEAD");
     await win.run("click", "skill-library");
     await win.run("type", { id: "library-id", value: "fixture" });
-    await win.run("type", { id: "library-remote", value: library });
-    await win.run("click", "library-preview");
+    fs.writeFileSync(path.join(win.folder, "open-dir.txt"), library);
+    await win.run("click", "library-local");
     const plan = await win.state(s => s.libraryReview.includes(libraryHead), "Review Git method before activation");
     assert.equal(plan.libraryActive, "");
     assert.match(plan.libraryReview, /read-inputs/);

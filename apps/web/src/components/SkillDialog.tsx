@@ -29,8 +29,11 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
   useLayer({ id: "skill-dialog", active: true, priority: LAYER_PRIORITY.MODAL, onEscape: close });
   const [generation, refresh] = React.useReducer(n => n + 1, 0);
   const lookup = React.useRef(dispatch);
+  lookup.current = dispatch;
   React.useEffect(() => {
     let active = true;
+    setBusy(true);
+    setFailed(false);
     void lookup
       .current(async ({ send }) => Promise.all([send("skill.list"), send("skill.pins"), send("skill.policies")]), {
         project: projectId,
@@ -106,6 +109,8 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
     if (result) {
       setRules(result);
       select(revision.sourceId + "/" + revision.skillId);
+    } else {
+      refresh();
     }
   }
   async function include() {
@@ -125,6 +130,7 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
     setBusy(false);
     setFailed(!result);
     if (result) setRules(r => ({ ...r, copies: [...r.copies, result] }));
+    else refresh();
   }
   async function pin() {
     if (!revision || busy) return;
@@ -141,8 +147,12 @@ export function SkillDialog({ locale, projectId, dispatch, close }: Props) {
     );
     setBusy(false);
     setFailed(!result);
-    if (result) select(sourceId + "/" + skillId);
-    if (result) setPins(old => [...old.filter(item => item.pin.skillId !== skillId), result]);
+    if (result) {
+      select(sourceId + "/" + skillId);
+      setPins(old => [...old.filter(item => item.pin.skillId !== skillId), result]);
+    } else {
+      refresh();
+    }
   }
   async function run() {
     if (!matches || !current || busy) return;

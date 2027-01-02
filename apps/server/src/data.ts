@@ -1169,11 +1169,19 @@ export async function sampleCalibration(p: Project) {
   }
 }
 
+function isInside(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 // A portable directory contains only replay inputs. Rebuild every derived database.
 export async function moveSnapshot(src: string, dest: string, project?: Project) {
   src = path.resolve(src);
   dest = path.resolve(dest);
-  if (fs.existsSync(dest) || dest.startsWith(src + path.sep)) invalid("New directory required");
+  const srcReal = await fp.realpath(src);
+  const destParent = await fp.realpath(path.dirname(dest)).catch(() => path.dirname(dest));
+  const destCanon = path.join(destParent, path.basename(dest));
+  if (fs.existsSync(dest) || destCanon === srcReal || isInside(srcReal, destCanon)) invalid("New directory required");
   const tmp = await fp.mkdtemp(path.join(path.dirname(dest), ".adept-transfer-"));
   try {
     const hashes: Record<string, string> = {};
@@ -1219,7 +1227,8 @@ export async function moveSnapshot(src: string, dest: string, project?: Project)
       );
     } else {
       const meta = JSON.parse(await fp.readFile(await safe("snapshot.json"), "utf8"));
-      if (meta.schema !== 2 || !meta.hashes?.["project.json"]) invalid("Invalid snapshot");
+      if (meta.schema !== 2 || !meta.hashes?.["project.json"] || "snapshot.json" in meta.hashes)
+        invalid("Invalid snapshot");
       const store = path.join(tmp, ".adept");
       for (const [name, h] of Object.entries(meta.hashes)) {
         if ((await copy(await safe(name), path.join(store, name))) !== h) throw Error("Transfer checksum mismatch");
@@ -1228,7 +1237,7 @@ export async function moveSnapshot(src: string, dest: string, project?: Project)
       try {
         const verification = opened.verify();
         if (!verification.ok || verification.sequence !== meta.seq) throw Error("Project verification failed");
-        if (meta.skills !== undefined && canonical(meta.skills) !== canonical(transferredSkills(opened.events)))
+        if (meta.skills === undefined || canonical(meta.skills) !== canonical(transferredSkills(opened.events)))
           throw Error("Skill transfer report mismatch");
         for (const d of history(opened))
           if (d.packaged) await run(opened, { action: "index", ...(await indexArgs(opened, d)) });

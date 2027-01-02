@@ -38,10 +38,12 @@ local({
     zmq.connect(shell,"inproc://shell")
     zmq.connect(outputs,"inproc://iopub")
     session <- uuid::UUIDgenerate()
-    read_msg <- function(s,id) {
-      msg <- kernel$wire_to_msg(zmq.recv.multipart(s,unserialize=FALSE))
-      stopifnot(identical(msg$parent_header$msg_id,id))
-      msg
+    read_msg <- function(s,id,skip_other=FALSE) {
+      repeat {
+        msg <- kernel$wire_to_msg(zmq.recv.multipart(s,unserialize=FALSE))
+        if (identical(msg$parent_header$msg_id,id)) return(msg)
+        if (!skip_other) stop("Unexpected shell reply")
+      }
     }
     run <- function(code) {
       id <- uuid::UUIDgenerate()
@@ -50,15 +52,17 @@ local({
       request <- list(header=header,metadata=list(),content=body,parent_header=list())
       zmq.send.multipart(shell,kernel$msg_to_wire(request),serialize=FALSE)
       kernel$handle_shell()
-      reply <- read_msg(shell,id)
+      reply <- read_msg(shell,id,FALSE)
       result <- list()
       repeat {
-        msg <- read_msg(outputs,id)
+        msg <- read_msg(outputs,id,TRUE)
         kind <- msg$header$msg_type
         if (kind=="clear_output") result <- list()
         if (kind %in% c("stream","display_data","execute_result","error")) {
           out <- msg$content
-          if (kind %in% c("display_data","execute_result")) out$metadata <- structure(list(),names=character())
+          if (kind %in% c("display_data","execute_result")) {
+            if (is.null(out$metadata) || length(out$metadata)==0L) out$metadata <- structure(list(),names=character())
+          }
           if (kind=="error") out$traceback <- as.list(out$traceback)
           out$output_type <- kind
           result[[length(result)+1]] <- out

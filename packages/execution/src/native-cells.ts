@@ -63,6 +63,16 @@ export async function nativeProfile(host: string, engine: Engine, selected?: str
   const program = await bridge(engine);
   return { source, profile, program, profileDigest: digest(JSON.stringify([engine, profile, bridgeDigest(program)])) };
 }
+export async function nativeProfileByDigest(host: string, engine: Engine, expectedDigest: string) {
+  const active = await nativeProfile(host, engine);
+  if (active.profileDigest === expectedDigest) return active;
+  for (const v of await nativeVersions(host, engine)) {
+    if ("profileDigest" in v && v.profileDigest === expectedDigest) {
+      return await nativeProfile(host, engine, v.id);
+    }
+  }
+  return active;
+}
 // Only expose constrained package names and versions, never full lockfiles or local paths.
 export async function packageInventory(source: string, engine: Engine) {
   const items: string[] = [];

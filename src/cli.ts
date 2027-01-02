@@ -767,8 +767,18 @@ async function runCommand(cmd: string, args: string[]) {
         }
         if (action === "apply-selection" && root && options.length === 1) {
           const { projectId } = await openProject(client, root);
-          const selection = JSON.parse(options[0]);
-          return await client.request("worktree.apply", { ...selection, projectId, requestId: randomUUID() });
+          let selection: Record<string, unknown>;
+          try {
+            const parsed: unknown = JSON.parse(options[0]);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              throw new ServiceError("INVALID_REQUEST", "apply-selection expects a JSON object");
+            }
+            selection = parsed as Record<string, unknown>;
+          } catch (e) {
+            if (e instanceof ServiceError) throw e;
+            throw new ServiceError("INVALID_REQUEST", "Invalid JSON for apply-selection");
+          }
+          return await client.request("worktree.apply", { ...selection, projectId, requestId: randomUUID() } as never);
         }
         if (action === "apply" && root && options.length >= 3) {
           const { projectId } = await openProject(client, root);
@@ -877,12 +887,14 @@ async function runCommand(cmd: string, args: string[]) {
           return await client.request(action === "list" ? "skill.list" : "skill.pins", {}, { projectId });
         }
         if (action === "units" && root && skillId && version?.trim() && digest && expected && args.length === 6) {
+          const value = numberArg("VALUE", version);
+          if (value === undefined) throw new ServiceError("INVALID_REQUEST", "VALUE must be a number");
           const { projectId } = await openProject(client, root);
           return await client.request("skill.runUnits", {
             projectId,
             requestId: randomUUID(),
             pinEventId: skillId,
-            input: { value: Number(version), fromUnit: digest, toUnit: expected },
+            input: { value, fromUnit: digest, toUnit: expected },
           });
         }
         if (
@@ -947,7 +959,12 @@ async function runCommand(cmd: string, args: string[]) {
           const run = await client.request("notebook.result", { projectId, versionId, runId: option });
           const widget = run.controls?.find(c => c.position === position && c.widget.variable === variable)?.widget;
           if (!widget) throw new ServiceError("INVALID_REQUEST", "No matching widget at this cell");
-          const value: unknown = JSON.parse(raw);
+          let value: unknown;
+          try {
+            value = JSON.parse(raw);
+          } catch {
+            throw new ServiceError("INVALID_REQUEST", "Expected a compatible JSON number or boolean");
+          }
           if (widget.kind === "Checkbox" ? typeof value !== "boolean" : typeof value !== "number")
             throw new ServiceError("INVALID_REQUEST", "Expected a compatible JSON number or boolean");
           return await client.request("notebook.capture", {

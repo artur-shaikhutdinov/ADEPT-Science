@@ -18,6 +18,8 @@ export async function download(url: string, destination: string, sha256: string,
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(900000)]) : AbortSignal.timeout(900000),
     });
     if (!response.ok || !response.body) throw new Error("Tool download failed " + response.status);
+    if (url.startsWith("https://") && response.url && !response.url.startsWith("https://"))
+      throw new Error("Refused insecure HTTP redirect");
     await pipeline(
       response.body,
       async function* (chunks) {

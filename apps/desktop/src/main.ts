@@ -300,9 +300,35 @@ async function saveComparison(projectId: string, md: string, json: string, token
 }
 ipcMain.handle(
   "desktop:skill-library",
-  (event, projectId: string, command: RpcParamsOf<"skill.library">["command"]) => {
+  (
+    event,
+    projectId: string,
+    command:
+      RpcParamsOf<"skill.library">["command"] | { kind: "preview"; id: string; remote?: string; allowCopy: boolean },
+  ) => {
     assertTrustedSender(event, "skill-library");
-    return answerOf(() => withLocalHostIpc(client => client.request("skill.library", { command }, { projectId })));
+    return answerOf(async () => {
+      let next = command;
+      if (next.kind === "preview") {
+        if (next.remote !== undefined) {
+          const trimmed = next.remote.trim();
+          if (!/^(?:https|ssh):\/\//i.test(trimmed)) {
+            throw new ServiceError(
+              "INVALID_REQUEST",
+              "Remote skill library URL must use https:// or ssh://; use the folder picker for local repositories",
+            );
+          }
+          next = { ...next, remote: trimmed };
+        } else {
+          const pick = await dialog.showOpenDialog(win!, { properties: ["openDirectory"] });
+          if (pick.canceled || !pick.filePaths[0]) return { kind: "cancelled" } as const;
+          next = { kind: "preview", id: next.id, remote: pick.filePaths[0], allowCopy: next.allowCopy };
+        }
+      }
+      return await withLocalHostIpc(client =>
+        client.request("skill.library", { command: next as RpcParamsOf<"skill.library">["command"] }, { projectId }),
+      );
+    });
   },
 );
 ipcMain.handle(

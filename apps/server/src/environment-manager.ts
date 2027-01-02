@@ -50,7 +50,7 @@ async function fixedPlan(engine: "python" | "lean4") {
   return { ...spec, archive: packages[0], planDigest: digest(canonical(spec)) };
 }
 export function environmentManager() {
-  let pending: { projectId: string; directory: string; planDigest: string } | undefined;
+  const pendingSource = new Map<string, { directory: string; planDigest: string }>();
   const pendingResolve = new Map<string, { lock?: Awaited<ReturnType<typeof readRLock>>; planDigest: string }>();
   const jobs = new Map<string, { key: string; controller: AbortController; done: Promise<void> }>();
   const run = async (
@@ -125,21 +125,22 @@ export function environmentManager() {
       const prepare = engine === "r" ? prepareR : prepareJulia;
       switch (action.kind) {
         case "source": {
-          pending = undefined;
           if (engine !== "r" || !action.directory) throw new ServiceError("INVALID_REQUEST", "Choose a pure R package");
+          pendingSource.delete(projectId);
           const plan = await prepareRSource(host, action.directory, undefined, signal);
           signal.throwIfAborted();
           if (!("inventory" in plan)) throw Error("Expected source plan");
           checkTrust();
           const { name, version, runtime, inventory, profileDigest, planDigest } = plan;
-          pending = { projectId, directory: action.directory, planDigest };
+          pendingSource.set(projectId, { directory: action.directory, planDigest });
           return { kind: "source", name, version, runtime, inventory, profileDigest, planDigest };
         }
         case "build": {
-          if (engine !== "r" || pending?.projectId !== projectId || pending.planDigest !== action.planDigest)
+          const sourceEntry = pendingSource.get(projectId);
+          if (engine !== "r" || !sourceEntry || sourceEntry.planDigest !== action.planDigest)
             throw new ServiceError("CONFIG_CONFLICT", "Review the source package first");
-          const { directory } = pending;
-          pending = undefined;
+          const { directory } = sourceEntry;
+          pendingSource.delete(projectId);
           const staged = await prepareRSource(host, directory, action.planDigest, signal);
           if (!("id" in staged)) throw Error("Expected staged R package");
           checkTrust();

@@ -12,11 +12,20 @@ if (process.env.ADEPT_TEST_DOWNLOADS === "yes") {
   };
 }
 
-if (process.env.ADEPT_TEST_CSV)
-  require("electron").dialog.showOpenDialog = async () => ({
-    canceled: false,
-    filePaths: [process.env.ADEPT_TEST_CSV],
-  });
+require("electron").dialog.showOpenDialog = async (_win, opts) => {
+  if (opts?.properties?.includes("openDirectory")) {
+    const pick = path.join(folder, "open-dir.txt");
+    try {
+      const chosen = (await fs.readFile(pick, "utf8")).trim();
+      if (chosen) return { canceled: false, filePaths: [chosen] };
+    } catch {}
+    return { canceled: true, filePaths: [] };
+  }
+  if (process.env.ADEPT_TEST_CSV) {
+    return { canceled: false, filePaths: [process.env.ADEPT_TEST_CSV] };
+  }
+  return { canceled: true, filePaths: [] };
+};
 
 // Nobody would close this box, and it stops the whole app. The suite sees the exit code.
 require("electron").dialog.showErrorBox = (title, content) => {

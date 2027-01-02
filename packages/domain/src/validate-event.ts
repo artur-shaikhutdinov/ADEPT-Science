@@ -1,5 +1,5 @@
 import { scopeConflicts, scopeRecord } from "../../contracts/src/graph.ts";
-import { gitIntent, worktreeRemovalSchema } from "../../contracts/src/worktrees.ts";
+import { gitIntent, worktreeGitCompletedSchema, worktreeRemovalSchema } from "../../contracts/src/worktrees.ts";
 import { leanCheckSchema } from "../../contracts/src/lean.ts";
 import {
   adversarialReviewSchema,
@@ -65,17 +65,28 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
   switch (e.type) {
     case "WorktreeGitIntent": {
       const intent = gitIntent.safeParse(d);
+      const lifecycle = state.events.findLast(
+        ev => ["WorktreeSettled", "WorktreeRemoved"].includes(ev.type) && ev.data.worktreeId === d.worktreeId,
+      );
+      const unsettledGit = state.events.some(
+        ev =>
+          ev.type === "WorktreeGitIntent" &&
+          ev.data.worktreeId === d.worktreeId &&
+          !state.events.some(done => done.type === "WorktreeGitCompleted" && done.data.intentId === ev.eventId),
+      );
       if (
         !intent.success ||
-        !state.events.some(
-          e => e.type === "WorktreeSettled" && e.data.worktreeId === d.worktreeId && e.data.status === "created",
-        )
+        lifecycle?.type !== "WorktreeSettled" ||
+        lifecycle.data.status !== "created" ||
+        unsettledGit
       )
         throw new ServiceError("INVALID_REQUEST", "Invalid Git operation");
       break;
     }
     case "WorktreeGitCompleted": {
+      const parsed = worktreeGitCompletedSchema.safeParse(d);
       if (
+        !parsed.success ||
         !state.events.some(e => e.type === "WorktreeGitIntent" && e.eventId === d.intentId) ||
         state.events.some(e => e.type === "WorktreeGitCompleted" && e.data.intentId === d.intentId)
       )
@@ -84,15 +95,10 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
     }
     case "WorktreeApplyRequested": {
       const parsed = applyCheckpointSchema.safeParse(d);
-      if (
-        !parsed.success ||
-        !state.events.some(
-          event =>
-            event.type === "WorktreeSettled" &&
-            event.data.worktreeId === d.worktreeId &&
-            event.data.status === "created",
-        )
-      )
+      const lifecycle = state.events.findLast(
+        ev => ["WorktreeSettled", "WorktreeRemoved"].includes(ev.type) && ev.data.worktreeId === d.worktreeId,
+      );
+      if (!parsed.success || lifecycle?.type !== "WorktreeSettled" || lifecycle.data.status !== "created")
         throw new ServiceError("INVALID_REQUEST", "Invalid worktree checkpoint");
       break;
     }
@@ -171,7 +177,13 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
     case "NotebookBatchStarted": {
       const batch = batchSchema.safeParse(d);
       const version = state.events.find(e => e.type === "NotebookSaved" && e.eventId === d.versionId);
-      if (!batch.success || !version || batch.data.positions.some(i => i >= Number(version.data.cells)))
+      const afterId = batch.success ? batch.data.live?.after : undefined;
+      if (
+        !batch.success ||
+        !version ||
+        batch.data.positions.some(i => i >= Number(version.data.cells)) ||
+        (afterId && !state.events.some(ev => ev.type === "NotebookBatchStarted" && ev.eventId === afterId))
+      )
         throw new ServiceError("INVALID_REQUEST", "Invalid notebook selection");
       break;
     }

@@ -9,15 +9,19 @@ if (.Platform$OS.type == "windows") {
       # R CMD INSTALL changes its working directory to the source package. Its
       # relative DESCRIPTION and the temporary library live under the job's tmp.
       input <- chartr("\\", "/", Sys.getenv("ADEPT_INPUT_DIR"))
-      stopifnot(nzchar(input), startsWith(root, paste0(input, "/")))
+      stopifnot(nzchar(input), startsWith(tolower(root), paste0(tolower(input), "/")))
       scratch <- file.path(dirname(input), "tmp")
+      root_low <- tolower(root)
+      scratch_low <- tolower(scratch)
       literal <- function(p) {
         if (!nzchar(p) || !file.exists(p)) return(NA_character_)
         if (!grepl("^(?:[A-Za-z]:|/|~)", p, perl=TRUE)) p <- file.path(getwd(), p)
         p <- chartr("\\", "/", p)
-        base <- if (p == root || startsWith(p, paste0(root, "/"))) root else scratch
-        if (p == base) return(base)
-        if (!startsWith(p, paste0(base, "/"))) return(NA_character_)
+        p_low <- tolower(p)
+        base <- if (p_low == root_low || startsWith(p_low, paste0(root_low, "/"))) root else scratch
+        base_low <- tolower(base)
+        if (p_low == base_low) return(base)
+        if (!startsWith(p_low, paste0(base_low, "/"))) return(NA_character_)
         result <- base
         for (part in strsplit(substring(p, nchar(base)+2L), "/", fixed=TRUE)[[1L]]) {
           if (part == ".") next

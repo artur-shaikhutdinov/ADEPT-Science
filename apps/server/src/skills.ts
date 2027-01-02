@@ -1,6 +1,18 @@
 import { fetchSkillFiles } from "../../../packages/execution/src/skill-fetch.ts";
-import { replaceFile } from "../../../packages/storage/src/index.ts";
-import { open, readFile, mkdir, mkdtemp, rename, rm, opendir, lstat, realpath } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import {
+  open,
+  readFile,
+  writeFile,
+  mkdir,
+  mkdtemp,
+  rename,
+  rm,
+  opendir,
+  lstat,
+  realpath,
+  readdir,
+} from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -76,10 +88,10 @@ export async function skillCatalog(root: string, local?: { hostDir: string; proj
   const catalog = await listProjectSkills(root);
   catalog.skills.unshift(unitSkill);
   if (!local) return catalog;
-  const budget = { bytes: MAX_LIBRARY, entries: MAX_ENTRIES };
+  const freshBudget = () => ({ bytes: MAX_LIBRARY, entries: MAX_ENTRIES });
   const base = path.join(await realpath(local.hostDir), "skills");
   async function include(sourceId: string, dir: string, optional = false, allowCopy = false) {
-    const other = await scanLibrary(dir, budget, optional);
+    const other = await scanLibrary(dir, freshBudget(), optional);
     for (const skill of other.skills) catalog.skills.push({ ...skill, sourceId, libraryAllowsCopy: allowCopy });
     for (const issue of other.issues) catalog.issues.push({ ...issue, name: sourceId + "/" + issue.name });
   }
@@ -95,7 +107,7 @@ export async function skillCatalog(root: string, local?: { hostDir: string; proj
     const refs = await gitRefs(gitRoot);
     for (const ref of refs) {
       const folder = path.join(gitRoot, ref.commit);
-      const content = await scanLibrary(folder, budget, false);
+      const content = await scanLibrary(folder, freshBudget(), false);
       if (content.issues.length || digest(canonical(content.skills)) !== ref.tree) {
         catalog.issues.push({ name: ref.id, reason: "GIT_CACHE_CHANGED" });
         continue;
@@ -465,6 +477,67 @@ function gitChanges(before: SkillRevision[], after: SkillRevision[]) {
   });
 }
 
+async function publishAtomic(dest: string, content: string, mode = 0o600) {
+  const tmp = dest + "." + randomUUID() + ".tmp";
+  try {
+    await writeFile(tmp, content, { flag: "wx", mode });
+    await rename(tmp, dest);
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
+async function pruneOldPreviews(root: string) {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  try {
+    for (const name of await readdir(root)) {
+      if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+      const file = path.join(root, name);
+      const st = await lstat(file).catch(() => null);
+      if (st?.isFile() && st.mtimeMs < cutoff) await rm(file, { force: true }).catch(() => {});
+    }
+  } catch {
+    // Preview pruning is best-effort.
+  }
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+async function acquireActivateLock(lockPath: string) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const handle = await open(lockPath, "wx", 0o600);
+      await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }), "utf8");
+      return handle;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST" || attempt > 0) throw e;
+      const st = await lstat(lockPath).catch(() => null);
+      if (!st) continue;
+      let stale = Date.now() - st.mtimeMs > 60_000;
+      if (!stale) {
+        try {
+          const parsed = JSON.parse(await readFile(lockPath, "utf8")) as { pid?: unknown; at?: unknown };
+          if (typeof parsed.pid === "number" && !isPidAlive(parsed.pid)) stale = true;
+          if (typeof parsed.at === "number" && Date.now() - parsed.at > 60_000) stale = true;
+        } catch {
+          stale = Date.now() - st.mtimeMs > 10_000;
+        }
+      }
+      if (!stale) throw e;
+      await rm(lockPath, { force: true }).catch(() => {});
+    }
+  }
+  throw Error("Could not acquire activation lock");
+}
+
 // The remote never enters the journal, the renderer, or the activation receipt.
 // Old commits stay addressable after an update. Activation does not change any pin.
 export async function previewGitSkills(
@@ -478,6 +551,7 @@ export async function previewGitSkills(
   const root = gitFolder(path.join(await realpath(hostDir), "skills"), projectId);
   await mkdir(root, { recursive: true, mode: 0o700 });
   await checkDirectory(root);
+  await pruneOldPreviews(root);
   const stage = await mkdtemp(path.join(root, "fetch-"));
   try {
     const { commit, output } = await fetchSkillFiles(stage, remote);
@@ -496,7 +570,7 @@ export async function previewGitSkills(
     }
     const record = { next, base: digest(canonical(refs)) };
     const reviewDigest = digest(canonical(record));
-    replaceFile(path.join(root, reviewDigest + ".json"), canonical(record), 0o600);
+    await publishAtomic(path.join(root, reviewDigest + ".json"), canonical(record), 0o600);
     return { reviewDigest, next, previous, before, skills, changes: gitChanges(before, skills) };
   } finally {
     await rm(stage, { recursive: true, force: true, maxRetries: 4 });
@@ -506,7 +580,8 @@ export async function activateGitSkills(hostDir: string, projectId: string, revi
   if (!/^[a-f0-9]{64}$/.test(reviewDigest)) throw Error("Invalid review digest");
   const root = gitFolder(path.join(await realpath(hostDir), "skills"), projectId);
   await checkDirectory(root);
-  const lock = await open(path.join(root, "activate.lock"), "wx");
+  const lockPath = path.join(root, "activate.lock");
+  const lock = await acquireActivateLock(lockPath);
   try {
     const record = await readFile(path.join(root, reviewDigest + ".json"), "utf8");
     if (digest(record) !== reviewDigest) throw Error("Review changed");
@@ -519,11 +594,18 @@ export async function activateGitSkills(hostDir: string, projectId: string, revi
     if (digest(canonical(refs)) !== base) throw Error("Library changed since preview");
     if (active && digest(canonical(await inspectGitTree(path.join(root, active.commit)))) !== active.tree)
       throw Error("Active Git cache changed");
-    const updated = refsSchema.parse([next, ...refs.filter(r => r.id !== next.id || r.commit !== next.commit)]);
-    replaceFile(path.join(root, "active.json"), canonical(updated), 0o600);
+    let candidate = [next, ...refs.filter(r => r.id !== next.id || r.commit !== next.commit)];
+    if (candidate.length > 32) {
+      const seenIds = new Set<string>();
+      const activePerId = candidate.filter(r => (seenIds.has(r.id) ? false : (seenIds.add(r.id), true)));
+      const historical = candidate.filter(r => !activePerId.includes(r));
+      candidate = [...activePerId, ...historical].slice(0, 32);
+    }
+    const updated = refsSchema.parse(candidate);
+    await publishAtomic(path.join(root, "active.json"), canonical(updated), 0o600);
     return next;
   } finally {
     await lock.close();
-    await rm(path.join(root, "activate.lock"));
+    await rm(lockPath, { force: true }).catch(() => {});
   }
 }
