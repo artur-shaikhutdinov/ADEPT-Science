@@ -9,9 +9,12 @@ import { useDecisions } from "./store/decisions.ts";
 import { historyChanged, selection, useNavigation } from "./store/navigation.ts";
 import { openProjectId, shownResults, useProjectData } from "./store/projectData.ts";
 import { loadProjectList, useProjectList } from "./store/projectList.ts";
+import { useTransferStore } from "./store/transfer.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { Banners } from "./components/Banners.tsx";
+import { ProjectTransferWizard } from "./components/ProjectTransferWizard.tsx";
+import { getTransferStatus } from "./lib/transferClient.ts";
 import { errorText } from "./lib/errorText.ts";
 import { isConnectionLost, logError } from "./lib/logError.ts";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
@@ -226,6 +229,7 @@ function AppInner() {
           chatsSaving: (pid, { notSaved }) => changeProject(pid, { chatsNotSaved: notSaved }),
           wire: useProjectData.getState().addWireRecord,
           terminal: useProjectData.getState().addTerminalText,
+          transferProgress: progress => useTransferStore.getState().applyProgress(progress),
         });
         client.onEvent(ev => {
           if (mounted) routeEvent(ev);
@@ -280,6 +284,17 @@ function AppInner() {
             // One may have been decided between the loss of the connection and the new subscription.
             if (mounted) await refreshApprovals(targetProjectId);
           }
+
+          // Reconnect to any in-flight host transfer after view/tab reload or reconnect.
+          void getTransferStatus(client)
+            .then(status => {
+              if (!mounted) return;
+              const running = status.operations.find(o => o.state === "running" || o.state === "queued");
+              if (running) useTransferStore.getState().applyProgress(running);
+            })
+            .catch(() => {
+              // Older hosts or transient status lookup errors do not block startup.
+            });
         };
 
         client.onReconnect(() => {
@@ -307,6 +322,19 @@ function AppInner() {
 
   useComparison(clientRef, t);
 
+  // Subscribe to Desktop `.adept` OS file-open / second-instance events and pull any cold-launch archive.
+  React.useEffect(() => {
+    const off = window.adeptDesktop?.onArchiveOpen?.(payload => {
+      useTransferStore.getState().openImport(payload);
+    });
+    void window.adeptDesktop?.transferPendingOpen?.().then(pending => {
+      if (pending) useTransferStore.getState().openImport(pending);
+    });
+    return () => {
+      off?.();
+    };
+  }, []);
+
   const [importSignal, beginImport] = React.useState(0);
   const openImport = () => {
     setRightRailOpen(true);
@@ -316,6 +344,47 @@ function AppInner() {
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
   const projectLabel = activeProject ? formatProjectDisplayName(t, activeProject.root, projects) : "";
+
+  // After a restart, populate missing external dataset items for read-only EXTERNAL_DATA_MISSING projects.
+  React.useEffect(() => {
+    const client = clientRef.current;
+    if (
+      !client ||
+      connection !== "connected" ||
+      !activeProjectId ||
+      !activeProject?.readOnly ||
+      activeProject.readOnlyReason !== "EXTERNAL_DATA_MISSING"
+    ) {
+      return;
+    }
+    const existing = useTransferStore.getState().missingExternalByProject[activeProjectId];
+    if (existing && existing.length > 0) return;
+    let alive = true;
+    void client
+      .request("dataset.list", {}, { projectId: activeProjectId })
+      .then(list => {
+        if (!alive) return;
+        const external = list
+          .filter(d => !d.packaged)
+          .map(d => ({
+            datasetId: d.datasetId,
+            revision: d.revision,
+            digest: d.digest,
+            bytes: String(d.bytes),
+            label: d.label || d.datasetId,
+            affectedResultIds: [],
+          }));
+        if (external.length > 0) {
+          useTransferStore.getState().rememberMissingExternal(activeProjectId, external);
+        }
+      })
+      .catch(() => {
+        // Banner still renders read-only guidance even if dataset list lookup fails.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [connection, activeProjectId, activeProject?.readOnly, activeProject?.readOnlyReason]);
 
   return (
     <div className={`shell ${panels.dragging ? "is-resizing" : ""}`}>
@@ -350,6 +419,7 @@ function AppInner() {
             compactMode={isNarrow}
             pendingApprovalCount={pendingApprovalCount}
             projectTrusted={activeProject?.trusted}
+            projectReadOnly={activeProject?.readOnly}
             onInspectTrust={() => {
               setRightRailOpen(true);
               navigation.selectTab("diff");
@@ -385,6 +455,12 @@ function AppInner() {
             connectionError={connectionError}
             dismissNarrowHint={sidePanels.dismissHint}
             onStartHost={() => void clientRef.current?.startHost()}
+            onRefreshAfterRebind={async () => {
+              const c = clientRef.current;
+              if (!c) return;
+              await loadProjectList(c);
+              if (activeProjectId) await commands.refreshResults(activeProjectId);
+            }}
           />
 
           <DeskProvider
@@ -481,6 +557,22 @@ function AppInner() {
       <Palette commands={commands} preferences={preferences} openImport={openImport} />
 
       <CustomAgent agents={agents} locale={locale} />
+
+      <ProjectTransferWizard
+        locale={locale}
+        client={clientRef.current}
+        bootstrap={bootstrapRef.current}
+        activeProjectId={activeProjectId}
+        onOpenRestoredProject={async projectId => {
+          const c = clientRef.current;
+          if (c) await loadProjectList(c);
+          await commands.projects.open(projectId);
+        }}
+        onRefreshProjects={async () => {
+          const c = clientRef.current;
+          if (c) await loadProjectList(c);
+        }}
+      />
     </div>
   );
 }

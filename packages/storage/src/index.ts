@@ -1684,6 +1684,32 @@ export class Project {
 
   static restore(archive: string, root: string) {
     if (fs.existsSync(root)) throw Error("Restore destination must be new");
+    const stat = fs.lstatSync(archive);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new ServiceError("CORRUPT_STORE", "Archive path must be a regular file");
+    }
+    if (stat.size < 2) throw new ServiceError("CORRUPT_STORE", "Archive file is empty or truncated");
+    const head = Buffer.alloc(Math.min(4, stat.size));
+    const fd = fs.openSync(archive, "r");
+    try {
+      fs.readSync(fd, head, 0, head.length, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (
+      head.length >= 4 &&
+      head[0] === 0x50 &&
+      head[1] === 0x4b &&
+      ((head[2] === 0x03 && head[3] === 0x04) || (head[2] === 0x05 && head[3] === 0x06))
+    ) {
+      throw new ServiceError(
+        "INVALID_REQUEST",
+        "Detected .adept ZIP64 archive; use async restoreArchive() instead of synchronous legacy JSON Project.restore()",
+      );
+    }
+    if (stat.size > 128 * 1024 * 1024) {
+      throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "Legacy JSON archive exceeds 128 MiB limit");
+    }
     const data = JSON.parse(fs.readFileSync(archive, "utf8"));
     if (data.schema !== 2 || (data.schema === 2 && typeof data.projectId !== "string") || !Array.isArray(data.events)) {
       throw Error("Unsupported archive");
@@ -1716,3 +1742,4 @@ export class Project {
 }
 
 export { bindingId };
+export * from "./transfer/index.ts";

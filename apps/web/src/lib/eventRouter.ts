@@ -1,14 +1,16 @@
-import type {
-  ChatsSaving,
-  EventRecord,
-  HostConfig,
-  InboxState,
-  NormalizedTurnEvent,
-  QueuedTurnItem,
-  ResearchThread,
-  RpcEvtFrame,
-  TerminalDataEvent,
-  WireRecord,
+import {
+  TRANSFER_PROGRESS_TOPIC,
+  type ChatsSaving,
+  type EventRecord,
+  type HostConfig,
+  type InboxState,
+  type NormalizedTurnEvent,
+  type QueuedTurnItem,
+  type ResearchThread,
+  type RpcEvtFrame,
+  type TerminalDataEvent,
+  type TransferProgress,
+  type WireRecord,
 } from "../../../../packages/contracts/src/browser.ts";
 import { logError } from "./logError.ts";
 import type { ActiveTurnRecord, ThreadSessionRegistry } from "./sessionRegistry.ts";
@@ -22,6 +24,7 @@ type PushPayloads = {
   "chats.saving": ChatsSaving;
   "harness.wire": WireRecord;
   "terminal.data": TerminalDataEvent;
+  [TRANSFER_PROGRESS_TOPIC]: TransferProgress;
 };
 type PushFrame = {
   [T in keyof PushPayloads]: Omit<RpcEvtFrame, "topic" | "payload"> & { topic: T; payload: PushPayloads[T] | null };
@@ -109,6 +112,7 @@ export type EventTargets = {
   chatsSaving: (projectId: string, saving: ChatsSaving) => void;
   wire: (projectId: string, record: WireRecord) => void;
   terminal: (event: TerminalDataEvent) => void;
+  transferProgress?: (progress: TransferProgress) => void;
 };
 
 /** Takes each push frame to the state that it changes. Topics that this window does not know are left out. */
@@ -170,6 +174,7 @@ export function createEventRouter(to: EventTargets): (frame: RpcEvtFrame) => voi
     else if (frame.topic === "host.config.changed") to.settings(frame.payload);
     else if (frame.topic === "journal.event") journalEvent(frame.payload, frame.seq);
     else if (frame.topic === "terminal.data") to.terminal(frame.payload);
+    else if (frame.topic === TRANSFER_PROGRESS_TOPIC) to.transferProgress?.(frame.payload);
     else if (frame.topic === "harness.event" || frame.topic === "chats.saving" || frame.topic === "harness.wire") {
       const pid = to.projectOfStream(frame.streamId);
       if (!pid) return;

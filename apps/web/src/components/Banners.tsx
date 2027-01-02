@@ -1,14 +1,24 @@
 import React from "react";
+import type { MissingExternalDataset } from "../../../../packages/contracts/src/browser.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
 import type { Locale } from "../i18n/index.ts";
+import { errorText } from "../lib/errorText.ts";
 import { formatRootName, restoreSkipReason } from "../lib/projectFailures.ts";
+import {
+  formatByteSize,
+  isDesktopTransferAvailable,
+  progressPercent,
+  rebindExternalDatasetDesktop,
+} from "../lib/transferClient.ts";
 import { isShown, setAlert, setNotice, useBanners } from "../store/banners.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "../store/outbox.ts";
 import { SAMPLE_NAMES } from "../lib/projectDisplay.ts";
 import { dismissRestoreNotice, useProjectList } from "../store/projectList.ts";
 import { openData, useProjectData } from "../store/projectData.ts";
+import { useTransferStore } from "../store/transfer.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import type { ConnectionState } from "../transport/client.ts";
+import { transferPhaseLabel } from "./ProjectTransferWizard.tsx";
 
 type Props = {
   locale: Locale;
@@ -17,6 +27,7 @@ type Props = {
   connectionError: string;
   dismissNarrowHint: () => void;
   onStartHost: () => void;
+  onRefreshAfterRebind?: () => Promise<void>;
 };
 
 /** Everything that the window says above the workspace. */
@@ -27,10 +38,55 @@ export function Banners({
   connectionError,
   dismissNarrowHint,
   onStartHost,
+  onRefreshAfterRebind,
 }: Props) {
   const t = useTranslate(locale);
   const { alert, notice } = useBanners();
-  const { recent, restore: restoreReport, dismissedRestoreAt, registryError } = useProjectList();
+  const { projects, recent, restore: restoreReport, dismissedRestoreAt, registryError } = useProjectList();
+  const {
+    wizardOpen,
+    activeOperation,
+    missingExternalByProject,
+    openExport,
+    openImport,
+    rememberMissingExternal,
+    clearMissingExternal,
+  } = useTransferStore();
+  const [rebindingKey, setRebindingKey] = React.useState<string | null>(null);
+  const activeProject = projects.find(p => p.projectId === activeProjectId);
+  const isExternalMissingReadOnly = Boolean(
+    activeProject?.readOnly && activeProject?.readOnlyReason === "EXTERNAL_DATA_MISSING",
+  );
+  const missingDatasets: MissingExternalDataset[] = activeProjectId
+    ? (missingExternalByProject[activeProjectId] ?? [])
+    : [];
+  const isDesktop = isDesktopTransferAvailable();
+  const runningBackgroundTransfer =
+    !wizardOpen && activeOperation && (activeOperation.state === "running" || activeOperation.state === "queued")
+      ? activeOperation
+      : null;
+
+  const handleBannerRebind = async (projectId: string, ds: MissingExternalDataset) => {
+    const key = `${ds.datasetId}@${ds.revision}`;
+    setRebindingKey(key);
+    try {
+      const res = await rebindExternalDatasetDesktop(projectId, {
+        datasetId: ds.datasetId,
+        revision: ds.revision,
+        digest: ds.digest,
+      });
+      if (res === null) return;
+      const remaining = missingDatasets.filter(item => `${item.datasetId}@${item.revision}` !== key);
+      if (remaining.length === 0) clearMissingExternal(projectId);
+      else rememberMissingExternal(projectId, remaining);
+      setNotice(t("transfer.rebindSuccess", { id: key }), projectId);
+      if (onRefreshAfterRebind) await onRefreshAfterRebind();
+    } catch (err) {
+      setAlert(errorText(t, err), projectId);
+    } finally {
+      setRebindingKey(null);
+    }
+  };
   /** The list of recent projects says which of them are samples. One that is not in it any more has the name of its folder. */
   const nameOf = ({ projectId, root }: { projectId: string; root: string }) => {
     const kind = recent.find(p => p.projectId === projectId && p.root === root)?.sampleKind;
@@ -144,6 +200,72 @@ export function Banners({
           >
             ×
           </button>
+        </div>
+      )}
+      {runningBackgroundTransfer && (
+        <div
+          role="status"
+          className="banner status"
+          style={{ margin: "6px 12px 0" }}
+          data-testid="transfer-background-banner"
+        >
+          <span>
+            {t("transfer.bannerRunning", {
+              phase: transferPhaseLabel(t, runningBackgroundTransfer.phase),
+              pct: progressPercent(runningBackgroundTransfer.bytesProcessed, runningBackgroundTransfer.bytesTotal),
+              done: formatByteSize(runningBackgroundTransfer.bytesProcessed),
+              total: formatByteSize(runningBackgroundTransfer.bytesTotal),
+            })}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (runningBackgroundTransfer.direction === "export") openExport(activeProjectId);
+              else openImport(null);
+            }}
+            data-testid="transfer-banner-reconnect"
+          >
+            {t("transfer.bannerOpen")}
+          </button>
+        </div>
+      )}
+      {isExternalMissingReadOnly && activeProjectId && (
+        <div
+          role="alert"
+          className="banner warn"
+          style={{ margin: "6px 12px 0", flexDirection: "column", alignItems: "stretch", gap: 6 }}
+          data-testid="external-data-missing-banner"
+        >
+          <div className="row-between" style={{ flexWrap: "wrap", gap: 6 }}>
+            <strong>{t("transfer.readOnlyBannerTitle")}</strong>
+            <span className="pill warn">{t("transfer.readOnlyBadge")}</span>
+          </div>
+          <div style={{ fontSize: 12 }}>{t("transfer.readOnlyBannerDesc")}</div>
+          {!isDesktop && <div className="muted">{t("transfer.rebindDesktopOnly")}</div>}
+          {missingDatasets.length > 0 && (
+            <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 4 }}>
+              {missingDatasets.map(ds => {
+                const key = `${ds.datasetId}@${ds.revision}`;
+                return (
+                  <li key={key} className="row-between" style={{ flexWrap: "wrap", gap: 6 }}>
+                    <span className="mono transfer-path">
+                      {ds.label || ds.datasetId} ({key}) · {formatByteSize(ds.bytes)}
+                    </span>
+                    {isDesktop && (
+                      <button
+                        type="button"
+                        disabled={rebindingKey !== null}
+                        onClick={() => void handleBannerRebind(activeProjectId, ds)}
+                        data-testid={`banner-rebind-${ds.datasetId}-${ds.revision}`}
+                      >
+                        {rebindingKey === key ? t("transfer.rebinding") : t("transfer.rebindAction")}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       )}
       {isShown(notice, activeProjectId) && (

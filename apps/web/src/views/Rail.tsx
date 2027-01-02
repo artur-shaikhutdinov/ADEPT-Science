@@ -7,6 +7,7 @@ import { useDecidingApprovals } from "../store/decidingApprovals.ts";
 import { createChat } from "../store/projectCommands.ts";
 import { openData, openProjectId, shownResults, useProjectData } from "../store/projectData.ts";
 import { useProjectList } from "../store/projectList.ts";
+import { useTransferStore } from "../store/transfer.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 
 const { setLeftRailOpen, setViewMode } = useAppStore.getState();
@@ -54,6 +55,14 @@ export function Rail({ commands, preferences, connected, inbox, width, leftIsOve
         if (leftIsOverlay) setLeftRailOpen(false);
       }}
       onOpenProject={() => void commands.projects.openFolder()}
+      onImportArchive={() => {
+        useTransferStore.getState().openImport(null);
+        if (leftIsOverlay) setLeftRailOpen(false);
+      }}
+      onExportArchive={pid => {
+        useTransferStore.getState().openExport(pid);
+        if (leftIsOverlay) setLeftRailOpen(false);
+      }}
       onCloseProject={pid => void commands.projects.close(pid)}
       onSelectThread={tid => {
         const pid = openProjectId();

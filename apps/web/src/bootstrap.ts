@@ -4,6 +4,11 @@ import type {
   EnvironmentCommand,
   EnvironmentReply,
   DesktopAnswer,
+  RestoreReport,
+  TransferOptionsInput,
+  TransferPlan,
+  TransferProgress,
+  TransferStatusResult,
 } from "../../../packages/contracts/src/browser.ts";
 import type {
   HostConfig,
@@ -13,6 +18,41 @@ import type {
 } from "../../../packages/contracts/src/index.ts";
 import type { ApprovalClick, ApprovalNotices, ApprovalTarget } from "./lib/approvalNotice.ts";
 import type { LibraryAction, LibraryParams, LibraryResult } from "./lib/desktopLibrary.ts";
+
+export type DesktopArchiveHandle = {
+  handleId: string;
+  displayName: string;
+  formatHint?: "adept-zip" | "legacy-json";
+  sizeBytes?: number;
+};
+
+export type DesktopArchiveOpenEvent =
+  | { ok: true; handleId: string; displayName: string; formatHint: "adept-zip" | "legacy-json"; sizeBytes: number }
+  | { ok: false; displayName: string; reason: string };
+
+export type DesktopTransferPlanParams = {
+  direction: "export" | "import";
+  sourceProjectId?: string;
+  handleId?: string;
+  destHandleId?: string;
+  options?: TransferOptionsInput;
+};
+
+export type DesktopTransferStartParams = {
+  planId: string;
+  planDigest: string;
+  requestId: string;
+  handleId?: string;
+  destHandleId?: string;
+  onProjectIdConflict?: "fail" | "inspect-only" | "close-existing";
+  verifyOnly?: boolean;
+};
+
+export type DesktopTransferRebindSource = {
+  datasetId: string;
+  revision: number;
+  digest: string;
+};
 
 export type BootstrapConfig = {
   wsUrl: string;
@@ -36,6 +76,20 @@ declare global {
       ) => Promise<DesktopAnswer<SkillLibraryReply>>;
       environment?: (projectId: string, command: EnvironmentCommand) => Promise<DesktopAnswer<EnvironmentReply>>;
       pickProject: () => Promise<string | null>;
+      transferPickSave?: (suggestedName?: string) => Promise<DesktopAnswer<DesktopArchiveHandle | null>>;
+      transferPickOpen?: () => Promise<DesktopAnswer<DesktopArchiveHandle | null>>;
+      transferPickDest?: (suggestedName?: string) => Promise<DesktopAnswer<DesktopArchiveHandle | null>>;
+      transferPlan?: (params: DesktopTransferPlanParams) => Promise<DesktopAnswer<TransferPlan>>;
+      transferStart?: (params: DesktopTransferStartParams) => Promise<DesktopAnswer<TransferProgress>>;
+      transferStatus?: (params?: {
+        operationId?: string;
+        targetProjectId?: string;
+      }) => Promise<DesktopAnswer<TransferStatusResult>>;
+      transferCancel?: (operationId: string) => Promise<DesktopAnswer<TransferProgress>>;
+      transferReport?: (operationId: string) => Promise<DesktopAnswer<RestoreReport>>;
+      transferRebind?: (projectId: string, source: DesktopTransferRebindSource) => Promise<DesktopAnswer<unknown>>;
+      transferPendingOpen?: () => Promise<DesktopArchiveOpenEvent | null>;
+      onArchiveOpen?: (handler: (payload: DesktopArchiveOpenEvent) => void) => () => void;
       /** Use the functions of `lib/desktopLibrary.ts` for these four, which throw the failure. */
       library?: <A extends LibraryAction>(
         projectId: string,

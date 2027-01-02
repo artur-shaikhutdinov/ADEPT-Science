@@ -13,7 +13,8 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isLink, Project } from "./storage.ts";
+import { isLink } from "./storage.ts";
+import { inspectArchive, restoreArchive, verifyArchive } from "../packages/storage/src/index.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import type { RpcParams } from "../apps/server/src/rpc-params.ts";
@@ -22,18 +23,31 @@ import {
   notebookChunk,
   digest,
   inspectNotebook,
+  TRANSFER_PROGRESS_TOPIC,
   validateEnvRef,
   widgetControl,
   type CitationCheck,
   type CustomAcpProfileInput,
+  type ExternalDataChoice,
+  type FailureCode,
   type HostConfigPatch,
   type LogStreamName,
   type RpcParamsOf,
   type ScriptRunSpec,
+  type TransferProgress,
   type ZoteroConflicts,
   type ArtifactListItem,
   type RpcResultOf,
 } from "../packages/contracts/src/index.ts";
+
+/** Stable CLI exit codes (Doc 51 §5.6). */
+const CLI_EXIT_OK = 0;
+const CLI_EXIT_ERROR = 1;
+const CLI_EXIT_CANCELLED = 2;
+const CLI_EXIT_RESTRICTED = 3;
+
+let cliExitCodeOverride: number | undefined;
+let cliForceJsonOutput = false;
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -296,12 +310,100 @@ async function runCommand(cmd: string, args: string[]) {
   }
   if (cmd === "lean" && args.length === 1 && args[0] === "install") return installLean(resolveHostDir());
   if (cmd === "publication" && args[0] === "verify" && args[1]) return verifyPublication(args[1]);
+  if (cmd === "archive") {
+    const jsonFlag = args.includes("--json");
+    if (jsonFlag) cliForceJsonOutput = true;
+    const positional = args.filter(a => a !== "--json");
+    const [sub, file] = positional;
+    if (!file || (sub !== "inspect" && sub !== "verify") || positional.length !== 2) {
+      throw new ServiceError("INVALID_REQUEST", "adept archive <inspect|verify> FILE.adept [--json]");
+    }
+    if (sub === "inspect") {
+      const inspected = await inspectArchive(path.resolve(file));
+      const version = inspected.manifest?.version ?? inspected.legacy?.schema ?? 1;
+      const sequence = inspected.manifest?.sequence ?? inspected.legacy?.eventCount ?? 0;
+      const projectId = inspected.manifest?.projectId ?? inspected.legacy?.projectId ?? null;
+      return {
+        ...inspected,
+        version,
+        code: "OK",
+        projectId,
+        sequence,
+        counts: { entries: inspected.entryCount },
+        warnings: inspected.issues,
+      };
+    }
+    const controller = new AbortController();
+    const onSignal = () => controller.abort();
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+    try {
+      const verified = await verifyArchive(path.resolve(file), { signal: controller.signal });
+      const restricted = verified.missingExternalDatasets.length > 0;
+      return {
+        ...verified,
+        version: verified.format === "adept-zip" ? 1 : 2,
+        code: restricted ? "EXTERNAL_DATA_MISSING" : "OK",
+        hash: verified.archiveSha256,
+        counts: {
+          objectsVerified: verified.objectsVerified,
+          entriesVerified: verified.entriesVerified,
+          missingExternal: verified.missingExternalDatasets.length,
+        },
+        warnings: verified.issues,
+      };
+    } finally {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }
+  }
   if (cmd === "restore") {
-    const [root, archive] = args;
-    if (!root || !archive) throw new ServiceError("INVALID_REQUEST", "adept restore PROJECT ARCHIVE");
+    const jsonFlag = args.includes("--json");
+    if (jsonFlag) cliForceJsonOutput = true;
+    const positional = args.filter(a => a !== "--json");
+    const [root, archive] = positional;
+    if (!root || !archive || positional.length !== 2) {
+      throw new ServiceError("INVALID_REQUEST", "adept restore NEW_DIRECTORY FILE.adept [--json]");
+    }
     assertNoProjectWriter(root);
-    Project.restore(archive, root);
-    return { restored: path.resolve(root) };
+    const resolvedRoot = path.resolve(root);
+    if (fs.existsSync(resolvedRoot)) {
+      throw new ServiceError("INVALID_REQUEST", `Restore destination must be new: ${path.basename(resolvedRoot)}`, {
+        fileProblem: "exists",
+        file: path.basename(resolvedRoot),
+      });
+    }
+    const controller = new AbortController();
+    const onSignal = () => controller.abort();
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+    try {
+      const report = await restoreArchive(path.resolve(archive), path.resolve(root), { signal: controller.signal });
+      if (report.readOnly && report.readOnlyReason === "EXTERNAL_DATA_MISSING") {
+        cliExitCodeOverride = CLI_EXIT_RESTRICTED;
+      }
+      return {
+        version: report.format === "json" ? 2 : 1,
+        code: report.readOnly ? (report.readOnlyReason ?? "EXTERNAL_DATA_MISSING") : "OK",
+        restored: path.resolve(root),
+        projectId: report.projectId,
+        sequence: report.sequence,
+        ...(report.archiveSha256 ? { hash: report.archiveSha256 } : {}),
+        counts: {
+          objectsVerified: report.objectsVerified,
+          entriesVerified: report.entriesVerified,
+          missingExternal: report.missingExternalDatasets.length,
+        },
+        readOnly: report.readOnly,
+        ...(report.readOnlyReason ? { readOnlyReason: report.readOnlyReason } : {}),
+        trusted: report.trusted,
+        warnings: report.issues,
+        report,
+      };
+    } finally {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }
   }
 
   if (cmd === "web") {
@@ -488,14 +590,29 @@ async function runCommand(cmd: string, args: string[]) {
       }
       throw Error("Invalid manuscript action or missing arguments");
     }
-    if (cmd === "import-dir")
-      return await client.request("project.importDirectory", {
-        src: path.resolve(args[0]),
-        dest: path.resolve(args[1]),
+    if (cmd === "import-dir") {
+      const jsonFlag = args.includes("--json");
+      if (jsonFlag) cliForceJsonOutput = true;
+      const positional = args.filter(a => a !== "--json");
+      if (!positional[0] || !positional[1] || positional.length !== 2) {
+        throw new ServiceError("INVALID_REQUEST", "adept import-dir DIRECTORY NEW_DIRECTORY [--json]");
+      }
+      const res = await client.request("project.importDirectory", {
+        src: path.resolve(positional[0]),
+        dest: path.resolve(positional[1]),
       });
+      return jsonFlag ? { ...res, version: 2, code: "OK", warnings: [] } : res;
+    }
     if (cmd === "export-dir") {
-      const { projectId } = await openProject(client, args[0]);
-      return await client.request("project.exportDirectory", { dest: path.resolve(args[1]) }, { projectId });
+      const jsonFlag = args.includes("--json");
+      if (jsonFlag) cliForceJsonOutput = true;
+      const positional = args.filter(a => a !== "--json");
+      if (!positional[0] || !positional[1] || positional.length !== 2) {
+        throw new ServiceError("INVALID_REQUEST", "adept export-dir PROJECT DIRECTORY [--json]");
+      }
+      const { projectId } = await openProject(client, positional[0]);
+      const res = await client.request("project.exportDirectory", { dest: path.resolve(positional[1]) }, { projectId });
+      return jsonFlag ? { ...res, version: 2, code: "OK", warnings: [] } : res;
     }
     if (cmd === "data") {
       const { projectId } = await openProject(client, args[0]);
@@ -745,9 +862,44 @@ async function runCommand(cmd: string, args: string[]) {
         return await client.request("project.demo", {}, { projectId: opened.projectId });
       }
       case "verify": {
-        if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept verify PROJECT");
-        const opened = await openProject(client, args[0]);
-        return await client.request("journal.verify", {}, { projectId: opened.projectId });
+        const jsonFlag = args.includes("--json");
+        if (jsonFlag) cliForceJsonOutput = true;
+        const positional = args.filter(a => a !== "--json");
+        if (!positional[0] || positional.length !== 1) {
+          throw new ServiceError("INVALID_REQUEST", "adept verify PROJECT [--json]");
+        }
+        const opened = await openProject(client, positional[0]);
+        const verified = await client.request("journal.verify", {}, { projectId: opened.projectId });
+        const projectsList = await client.request("host.projects.list");
+        const entry = projectsList.projects.find(p => p.projectId === opened.projectId);
+        const readOnly = entry?.readOnly === true;
+        const readOnlyReason = entry?.readOnlyReason;
+        if (readOnly && readOnlyReason === "EXTERNAL_DATA_MISSING") {
+          cliExitCodeOverride = CLI_EXIT_RESTRICTED;
+        }
+        return jsonFlag
+          ? {
+              ...verified,
+              version: 1,
+              code: readOnly ? (readOnlyReason ?? "EXTERNAL_DATA_MISSING") : "OK",
+              readOnly,
+              ...(readOnly && readOnlyReason ? { readOnlyReason } : {}),
+              counts: {
+                objectsVerified: verified.objectsVerified,
+                totalBytes: verified.totalBytes,
+                replayedIntoIndex: verified.replayedIntoIndex,
+              },
+              warnings: readOnly
+                ? [
+                    {
+                      code: "EXTERNAL_DATA_MISSING",
+                      severity: "warning",
+                      message: "Project has missing external dataset links and is locked read-only",
+                    },
+                  ]
+                : [],
+            }
+          : verified;
       }
       case "rerun-verify": {
         const root = args.length >= 2 ? args[0] : process.cwd();
@@ -1082,10 +1234,159 @@ async function runCommand(cmd: string, args: string[]) {
         );
       }
       case "export": {
-        const [root, dest] = args;
-        if (!root || !dest) throw new ServiceError("INVALID_REQUEST", "adept export PROJECT DEST");
+        let jsonFlag = false;
+        let gitBundle = false;
+        let formatFlag: "json" | "adept" | undefined;
+        const includeDatasets: string[] = [];
+        const positional: string[] = [];
+
+        for (let i = 0; i < args.length; i++) {
+          const a = args[i];
+          if (a === "--json") {
+            jsonFlag = true;
+            cliForceJsonOutput = true;
+          } else if (a === "--git-bundle") {
+            gitBundle = true;
+          } else if (a === "--include-dataset") {
+            const val = args[++i];
+            if (!val) throw new ServiceError("INVALID_REQUEST", "Missing value for --include-dataset ID@REV");
+            includeDatasets.push(val);
+          } else if (a.startsWith("--include-dataset=")) {
+            includeDatasets.push(a.slice("--include-dataset=".length));
+          } else if (a === "--format") {
+            const val = args[++i];
+            if (val !== "json" && val !== "adept") {
+              throw new ServiceError("INVALID_REQUEST", "Expected --format json|adept");
+            }
+            formatFlag = val;
+          } else if (a.startsWith("--format=")) {
+            const val = a.slice("--format=".length);
+            if (val !== "json" && val !== "adept") {
+              throw new ServiceError("INVALID_REQUEST", "Expected --format json|adept");
+            }
+            formatFlag = val;
+          } else if (a.startsWith("--")) {
+            throw new ServiceError("INVALID_REQUEST", `Unknown export option: ${a}`);
+          } else {
+            positional.push(a);
+          }
+        }
+
+        const [root, dest] = positional;
+        if (!root || !dest || positional.length !== 2) {
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "adept export PROJECT FILE.adept [--include-dataset ID@REV] [--git-bundle] [--format json|adept] [--json]",
+          );
+        }
+
+        const resolvedDest = path.resolve(dest);
+        const useLegacyJson =
+          formatFlag === "json" ||
+          (formatFlag === undefined &&
+            resolvedDest.toLowerCase().endsWith(".json") &&
+            !gitBundle &&
+            includeDatasets.length === 0);
+
         const opened = await openProject(client, root);
-        return await client.request("project.export", { dest: path.resolve(dest) }, { projectId: opened.projectId });
+        if (useLegacyJson) {
+          const res = await client.request("project.export", { dest: resolvedDest }, { projectId: opened.projectId });
+          return jsonFlag
+            ? {
+                version: 2,
+                code: "OK",
+                exported: res.exported,
+                format: "json",
+                projectId: opened.projectId,
+                warnings: [],
+              }
+            : res;
+        }
+
+        const gitOpt = gitBundle ? { mode: "bundle" as const } : undefined;
+        let plan = await client.request("project.transfer.plan", {
+          direction: "export",
+          sourceProjectId: opened.projectId,
+          localDestPath: resolvedDest,
+          options: {
+            format: "adept",
+            ...(gitOpt ? { git: gitOpt } : {}),
+          },
+        });
+
+        if (includeDatasets.length > 0) {
+          const externalData: ExternalDataChoice[] = [];
+          for (const spec of includeDatasets) {
+            const at = spec.lastIndexOf("@");
+            if (at <= 0 || at === spec.length - 1) {
+              throw new ServiceError("INVALID_REQUEST", `Expected --include-dataset ID@REV, got: ${spec}`);
+            }
+            const datasetId = spec.slice(0, at);
+            const revStr = spec.slice(at + 1);
+            if (!/^[1-9]\d*$/.test(revStr)) {
+              throw new ServiceError("INVALID_REQUEST", `Invalid dataset revision in --include-dataset: ${spec}`);
+            }
+            const revision = Number(revStr);
+            const found = plan.externalDatasets.find(d => d.datasetId === datasetId && d.revision === revision);
+            if (!found) {
+              throw new ServiceError("INVALID_REQUEST", `External dataset revision not found in project: ${spec}`);
+            }
+            externalData.push({
+              datasetId: found.datasetId,
+              revision: found.revision,
+              digest: found.digest,
+              mode: "embed",
+            });
+          }
+          plan = await client.request("project.transfer.plan", {
+            direction: "export",
+            sourceProjectId: opened.projectId,
+            localDestPath: resolvedDest,
+            options: {
+              format: "adept",
+              externalData,
+              ...(gitOpt ? { git: gitOpt } : {}),
+            },
+          });
+        }
+
+        const started = await client.request("project.transfer.start", {
+          planId: plan.planId,
+          planDigest: plan.planDigest,
+          requestId: randomUUID(),
+          localDestPath: resolvedDest,
+        });
+
+        const finalProgress = await waitForTransferCompletion(client, started);
+        if (finalProgress.state === "cancelled") {
+          throw new ServiceError("CANCEL_BLOCKED", finalProgress.errorMessage || "Export cancelled", {
+            cancelled: true,
+          });
+        }
+        if (finalProgress.state === "failed") {
+          throw new ServiceError(
+            (finalProgress.errorCode as FailureCode | undefined) || "SERVICE_ERROR",
+            finalProgress.errorMessage || "Export failed",
+          );
+        }
+
+        const report = await client.request("project.transfer.report", { operationId: started.operationId });
+        return {
+          version: 1,
+          code: "OK",
+          exported: resolvedDest,
+          format: "adept",
+          projectId: report.projectId,
+          sequence: report.sequence,
+          ...(report.archiveSha256 ? { hash: report.archiveSha256 } : {}),
+          ...(report.archiveBytes ? { bytes: report.archiveBytes } : {}),
+          counts: {
+            objectsVerified: report.objectsVerified,
+            entriesVerified: report.entriesVerified,
+          },
+          warnings: report.issues,
+          report,
+        };
       }
       case "accept":
       case "reject": {
@@ -1369,13 +1670,63 @@ async function readSecretFromStdin(envRef: string): Promise<string> {
   });
 }
 
+async function waitForTransferCompletion(client: HostClient, initial: TransferProgress): Promise<TransferProgress> {
+  if (initial.state === "completed" || initial.state === "cancelled" || initial.state === "failed") {
+    return initial;
+  }
+  const operationId = initial.operationId;
+  return await new Promise<TransferProgress>((resolve, reject) => {
+    let settled = false;
+    let pollTimer: NodeJS.Timeout | undefined;
+    const finish = (value?: TransferProgress, err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(pollTimer);
+      unsub();
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      if (err !== undefined) reject(err);
+      else resolve(value!);
+    };
+    const inspectProgress = (p: TransferProgress | null) => {
+      if (!p || p.operationId !== operationId) return;
+      if (p.state === "completed" || p.state === "cancelled" || p.state === "failed") {
+        finish(p);
+      }
+    };
+    const onSignal = () => {
+      void client.request("project.transfer.cancel", { operationId }).catch(() => {});
+    };
+    const unsub = client.onAnyEvent(frame => {
+      if (frame.topic !== TRANSFER_PROGRESS_TOPIC || frame.streamId !== operationId) return;
+      inspectProgress(frame.payload as TransferProgress);
+    });
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+    pollTimer = setInterval(() => {
+      void client
+        .request("project.transfer.status", { operationId })
+        .then(res => inspectProgress(res.operation))
+        .catch(err => finish(undefined, err));
+    }, 100);
+  });
+}
+
 try {
   if (!command) throw new ServiceError("INVALID_REQUEST", "adept COMMAND [PROJECT] [ARGUMENTS]");
   const result = await runCommand(command, rest);
-  if (command !== "restore") {
+  if (command !== "restore" || cliForceJsonOutput) {
     console.log(JSON.stringify(result, null, 2));
   }
+  if (cliExitCodeOverride !== undefined) {
+    process.exitCode = cliExitCodeOverride;
+  } else {
+    process.exitCode = CLI_EXIT_OK;
+  }
 } catch (error) {
-  console.error(JSON.stringify(failureOf(error, "TRANSPORT_ERROR")));
-  process.exitCode = 1;
+  const failure = failureOf(error, "TRANSPORT_ERROR");
+  const isCancelled =
+    failure.code === "CANCEL_BLOCKED" && (failure.details as { cancelled?: boolean } | undefined)?.cancelled === true;
+  console.error(JSON.stringify(failure));
+  process.exitCode = isCancelled ? CLI_EXIT_CANCELLED : CLI_EXIT_ERROR;
 }

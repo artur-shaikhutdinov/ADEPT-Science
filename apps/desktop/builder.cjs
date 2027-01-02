@@ -25,6 +25,17 @@ module.exports = {
   appId: "science.adept.desktop",
   productName: "ADEPT Science",
   executableName: "adept-science",
+  // Installed packages (NSIS, macOS DMG, Linux AppImage) register `.adept`; Portable never writes OS registry keys.
+  fileAssociations: [
+    {
+      ext: "adept",
+      name: "ADEPT Science Project Archive",
+      description: "ADEPT Science portable project archive (.adept)",
+      mimeType: "application/vnd.adept.science.project+zip",
+      role: "Viewer",
+      rank: "Owner",
+    },
+  ],
   directories: { output: "release" },
   asar: false,
   npmRebuild: false,

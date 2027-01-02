@@ -18,6 +18,7 @@ import { useDecidingApprovals } from "../store/decidingApprovals.ts";
 import { createChat } from "../store/projectCommands.ts";
 import { openData, shownResults, useProjectData } from "../store/projectData.ts";
 import { useProjectList } from "../store/projectList.ts";
+import { useTransferStore } from "../store/transfer.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 
 const { setRightRailOpen, setThreadSearchOpen, setThreadSearchQuery } = useAppStore.getState();
@@ -162,6 +163,8 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
         }}
         onSelectProject={pid => void commands.projects.select(pid)}
         onOpenProject={() => void commands.projects.openFolder()}
+        onImportArchive={() => useTransferStore.getState().openImport(null)}
+        onExportArchive={() => useTransferStore.getState().openExport(activeProjectId)}
         onOpenRecent={entry => void commands.projects.openRecent(entry)}
         onCreateThread={() => void dispatch(command => createChat(command, t("threads.new")))}
         onOpenSampleProject={() => void commands.projects.openOscillator()}

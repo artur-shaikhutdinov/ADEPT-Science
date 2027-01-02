@@ -788,6 +788,38 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["an empty path", { src: root, dest: "" }, /dest path is required/],
     ["a path in a list", { src: root, dest: [fresh] }, /dest path is required/],
   ],
+  "project.transfer.plan": () => [
+    ...NO_OBJECT,
+    ["no direction", {}, /direction|export|import/i],
+    ["bad direction", { direction: "sync" }, /export|import/i],
+    ["unknown field", { direction: "export", extraField: 1 }, /Unknown field: extraField/],
+  ],
+  "project.transfer.start": () => [
+    ...NO_OBJECT,
+    ["no planId", { planDigest: "a".repeat(64), requestId: "r1" }, /planId is required/],
+    ["bad planDigest", { planId: "p1", planDigest: "not-sha", requestId: "r1" }, /planDigest|64|hex|sha/i],
+    ["no requestId", { planId: "p1", planDigest: "a".repeat(64) }, /requestId is required/],
+    [
+      "bad verifyOnly",
+      { planId: "p1", planDigest: "a".repeat(64), requestId: "r1", verifyOnly: "yes" },
+      /verifyOnly must be a boolean/,
+    ],
+  ],
+  "project.transfer.status": () => [
+    ...NO_OBJECT,
+    ["bad operationId", { operationId: 123 }, /operationId must be a string/],
+    ["unknown field", { extraField: 1 }, /Unknown field: extraField/],
+  ],
+  "project.transfer.cancel": () => [
+    ...NO_OBJECT,
+    ["no operationId", {}, /operationId is required/],
+    ["blank operationId", { operationId: " " }, /operationId is required/],
+  ],
+  "project.transfer.report": () => [
+    ...NO_OBJECT,
+    ["no operationId", {}, /operationId is required/],
+    ["blank operationId", { operationId: " " }, /operationId is required/],
+  ],
   "notebook.run": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["missing fields", { projectId }, /string|uuid/i],

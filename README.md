@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/096a489d-8bd9-4b72-ba30-d221c48e43ad
 
 ## Key Capabilities
 
-- **Multi-harness AI orchestration:** 10 built-in AI coding/research harnesses plus custom `acp:<slug>` profiles behind a single local Host Control Plane (`255` typed RPC methods), with session resume, `Plan Gate` approval workflows, OS approval notifications, and native 3-OS Keychain credential isolation.
+- **Multi-harness AI orchestration:** 10 built-in AI coding/research harnesses plus custom `acp:<slug>` profiles behind a single local Host Control Plane (`260` typed RPC methods), with session resume, `Plan Gate` approval workflows, OS approval notifications, and native 3-OS Keychain credential isolation.
 - **Verifiable scientific computation:** AST-safe SymPy CAS (no `eval`), SciPy ODE solvers, Pint SI dimensional analysis, JCGM 100/101 GUM + Monte Carlo metrology, weighted calibration fits, and an MCP stdio server exposing verified tools directly to agents.
 - **OS-level sandboxes & project trust:** Isolated script, git, and TeX execution via `bubblewrap` + systemd cgroup v2 (`MemoryMax`/`TasksMax`) on Linux, `sandbox-exec` on macOS, and Win32 Job Objects + AppContainer on Windows, with host-enforced project trust (`ProjectTrustStore`) and sandboxed read-only `git`.
 - **Tamper-evident provenance & blind cross-harness review:** Append-only NDJSON journal, sharded SHA-256 content-addressed store, epistemic research & change-impact graphs, immutable `EvidencePacket` blind review dispatch, and withdrawable audit-logged review decisions.
@@ -38,7 +38,8 @@ Completed milestones are verified across **Windows (`windows-latest`), Linux (`u
 | **V-06.3** | Complete (`PR #33`–`#45`, `#48`) | Task-scoped `Plan Gate` & revisions (`V-06.3-A`); V2 scientific store & manuscript bindings (`V-06.3-B`); indexed datasets, charts, fits & vector PDF export (`V-06.3-C`); Scientific Workbench & cross-project table comparisons (`V-06.3-D`); linked manuscripts, 8 LaTeX templates, Tectonic PDF, PDF.js reader & Zotero sync (`V-06.3-E`) | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
 | **V-06 Audit & Hardening** | Complete (`PR #47`, `#52`, `#54`, `#67`–`#214`) | Security hardening (`SEC-01`–`SEC-06`: `adept://app` scheme, Origin/Host allow-lists, Linux systemd cgroup v2 caps, sandboxed read-only `git` & `ProjectTrustStore`), `R0`–`R6` refactor (Prettier, `oxlint`, global `strict: true`, 216 typed RPC methods, modular `handlers/`, decomposed `App.tsx`, structured host logging), `v0.0.1` pre-release packaging (`PR #94`), withdrawable review decisions, persistent agent session resume, constant-`y` metrology hardening & fast docs-only CI | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
 | **V-06.4** | Complete (`PR #216`, `V-06.4.1` `#217`, `V-06.4.2` `#218`, `V-06.4.3` `#219`, `V-06.4.4`) | `SkillRegistry` (4 sources, pins, distribution policy, Git libraries), managed Git worktrees, reproducible Python/R/Julia/Lean environments (`uv`/`elan`/conda-forge/Mathlib), Lean 4 `.olean` & Lake verification, executable notebooks with live sessions & parameter snapshots, MCP session binding, scoped `refines`/`exception` graph edges, preliminary 3-OS Clean-Room checks, Waves 1–3 hardening (`#217`–`#219`), and Wave 4 finalization (Mathlib 4.37.1 directly in Lean notebook cells, 12 safe declarative `ipywidgets`, managed native C/C++ R source compilation with verified compiler profiles, `US-086`/`US-111` story sync, rebuilt Windows Portable & live harness verification) | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
-| **V-06.5 – V-06.6** | Planned | Streaming `.adept.tar.gz` transfers, 4 reference tasks (incl. Lean 4 & NumPy/PyTorch), and Manuscript Studio v2 | — |
+| **V-06.5** | Complete | Portable `.adept` (pure Node 24 streaming ZIP/ZIP64, zero new npm deps, `< 32 MiB` RSS delta verified at 1 GiB, 5 GiB & 65,536 entries), manifest/inventory/checksums 1-to-1 verification, leak-control scanner, `SNAPSHOT_CHANGED` invariance, `EXTERNAL_DATA_MISSING` read-only lock & verified rebind (`CORRUPT_STORE` priority), optional verified `git/project.bundle`, `project.transfer.*` RPCs & streaming HTTP endpoints, `.adept` Desktop association & EN/RU Transfer Wizards, CLI `export`/`archive inspect|verify`/`restore`/`verify`, and A01–A10 acceptance & benchmark suite | [ci.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml) |
+| **V-06.6** | Planned | 4 reference scientific tasks (physics, metrology, Lean 4 + notebook, NumPy/PyTorch) and Manuscript Studio v2 | — |
 | **V-07** | Planned | `zh-CN` UI localization, honest 10-harness qualification matrix (`conformancePassed` vs `liveVerified`), and audited 3-OS offline TeX distribution | — |
 
 ### Release Roadmap (`v0.0.1` → `v0.1.x`)
@@ -46,7 +47,7 @@ Completed milestones are verified across **Windows (`windows-latest`), Linux (`u
 | Release | Status | Target Scope |
 |---|---|---|
 | **[`v0.0.1`](https://github.com/artur-shaikhutdinov/ADEPT-Science/releases/tag/v0.0.1)** | Published (`PR #94`) | Early research preview across 3 OSes (5 desktop downloads + `SHA256SUMS.txt`: Windows NSIS & portable, Linux AppImage, macOS arm64 & x64 DMGs); no bundled TeX kit |
-| **`v0.0.2`** | Planned | Scientific suite (`V-06.4`–`V-06.6`: `SkillRegistry`, Git Worktrees, streaming `.adept.tar.gz`, 4 reference tasks), Manuscript Studio v2 (`MS.0`–`MS.11` + interim `MS.12`), MCP `threadId`/`sessionId` binding & typed `refines`/`exception` graph edges; no bundled TeX kit |
+| **`v0.0.2`** | Planned | Scientific suite (`V-06.4`–`V-06.6`: `SkillRegistry`, Git Worktrees, streaming `.adept` ZIP64 archives, 4 reference tasks), Manuscript Studio v2 (`MS.0`–`MS.11` + interim `MS.12`), MCP `threadId`/`sessionId` binding & typed `refines`/`exception` graph edges; no bundled TeX kit |
 | **`v0.0.3`** | Planned | `V-07` candidate and first public release with audited offline TeX kit (`T0`–`T8` rights & clean-machine clearance, `zh-CN` UI, 10-harness qualification matrix, 9 self-contained downloads across 4 targets) |
 | **`v0.1.0`** | Planned | First stable release: researcher feedback, UX/protocol stabilization, GPU hardware acceptance, applicability contracts for Git-native `Skills`, `claimed` vs `verified` ranking boundary, and anti-leakage holdout evals |
 | **`v0.1.x`** | Planned | Maintenance releases, renewed distribution checks, and optional budgeted UCB/MCTS experiment search with HITL guardrails |
@@ -57,7 +58,7 @@ Completed milestones are verified across **Windows (`windows-latest`), Linux (`u
 
 ```text
 packages/
-  contracts/            # Zod v4 schemas & 255 typed RPC v1 methods split by handler family (browser.ts = 0 node: imports)
+  contracts/            # Zod v4 schemas & 260 typed RPC v1 methods split by handler family (browser.ts = 0 node: imports)
   domain/               # Pure deterministic reducers, epistemic graph, stale propagation & review rules (0 Node I/O)
   storage/              # Segmented NDJSON journal, sharded SHA-256 CAS, O(Delta) SQLite index & single-writer lock
   execution/            # Frozen snapshots, 3-OS sandboxes (bwrap + systemd cgroup v2 / seatbelt / Win32 Job + AppContainer), sandboxed read-only git
@@ -83,7 +84,7 @@ flowchart TB
 
   subgraph Host["Local Host Control Plane (apps/server)"]
     hostCore["Auth, WS/IPC & Project Registry"]
-    hostHandlers["Typed RPC Handlers (255 methods)"]
+    hostHandlers["Typed RPC Handlers (260 methods)"]
     hostPapers["Manuscripts & Tectonic PDF"]
     hostRefs["Datasets, Citations & Zotero"]
   end

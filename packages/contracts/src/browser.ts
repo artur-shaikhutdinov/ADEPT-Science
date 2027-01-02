@@ -20,6 +20,7 @@ export * from "./science.ts";
 export * from "./settings.ts";
 export * from "./skills.ts";
 export * from "./threads.ts";
+export * from "./transfer.ts";
 export * from "./transport.ts";
 export * from "./turns.ts";
 export * from "./workspace.ts";

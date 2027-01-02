@@ -10,6 +10,9 @@ import { notebookChunk, notebookLimit, notebookSaveSchema, type NotebookVersion 
 import { z } from "zod";
 import {
   identifier,
+  sha256Schema,
+  transferDirectionSchema,
+  transferOptionsInputSchema,
   type AttemptOutcome,
   type AttemptTerminalRecord,
   type DecisionHistoryEntry,
@@ -23,10 +26,14 @@ import {
   type Receipt,
   type ReproducibilitySpec,
   type ReproducibilityVerification,
+  type RestoreReport,
   type ResultManifestV2Check,
   type SampleKind,
   type SandboxReport,
   type StaleExplanation,
+  type TransferPlan,
+  type TransferProgress,
+  type TransferStatusResult,
   type VerificationCheck,
 } from "../browser.ts";
 import { returns, optional, text, requiredText, projectId, unsubscribe } from "./shared.ts";
@@ -110,6 +117,9 @@ export type HostProjectListItem = {
   pendingInboxCount: number;
   /** Whether the host trusts this project for unsandboxed hardened git inspection (#53). */
   trusted: boolean;
+  /** True when the project is locked read-only (e.g. unresolved EXTERNAL_DATA_MISSING after restore). */
+  readOnly?: boolean;
+  readOnlyReason?: "EXTERNAL_DATA_MISSING";
 };
 
 export type HostProjectsListResult = {
@@ -127,6 +137,8 @@ export type HostProjectsOpenResult = {
   summary: ProjectSummary;
   /** Whether the host trusts this project for unsandboxed hardened git inspection (#53). */
   trusted: boolean;
+  readOnly?: boolean;
+  readOnlyReason?: "EXTERNAL_DATA_MISSING";
 };
 
 export type HostProjectTrustSetResult = {
@@ -200,6 +212,79 @@ export const projectsMethods = {
     localOnly: "Local only",
     params: z.object({ src: requiredText("src path"), dest: requiredText("dest path") }),
     errors: ["CORRUPT_STORE", "PROJECT_TOO_NEW"],
+  }),
+  /** Plans a streaming `.adept` / directory / legacy JSON export or import without mutating files. */
+  "project.transfer.plan": returns<TransferPlan>()({
+    params: z.strictObject({
+      direction: transferDirectionSchema,
+      sourceProjectId: optional(text("sourceProjectId")),
+      handleId: optional(text("handleId")),
+      destHandleId: optional(text("destHandleId")),
+      localSourcePath: optional(text("localSourcePath")),
+      localDestPath: optional(text("localDestPath")),
+      options: optional(transferOptionsInputSchema),
+    }),
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "PROJECT_NOT_FOUND",
+      "PROJECT_TOO_NEW",
+      "PROJECT_HAS_LINK",
+      "PROJECT_ID_CONFLICT",
+      "CORRUPT_STORE",
+      "SNAPSHOT_CHANGED",
+      "EXTERNAL_DATA_MISSING",
+      "RESOURCE_LIMIT_EXCEEDED",
+      "CONFIG_CONFLICT",
+      "RECOVERY_REQUIRED",
+    ],
+  }),
+  /** Starts a previously planned transfer bound to `planId` + `planDigest` + idempotent `requestId`. */
+  "project.transfer.start": returns<TransferProgress>()({
+    params: z.strictObject({
+      planId: requiredText("planId"),
+      planDigest: sha256Schema,
+      requestId: requiredText("requestId"),
+      destHandleId: optional(text("destHandleId")),
+      localDestPath: optional(text("localDestPath")),
+      onProjectIdConflict: optional(z.enum(["fail", "inspect-only", "close-existing"])),
+      verifyOnly: optional(z.boolean({ error: "verifyOnly must be a boolean" })),
+    }),
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "PROJECT_NOT_FOUND",
+      "PROJECT_TOO_NEW",
+      "PROJECT_HAS_LINK",
+      "PROJECT_ID_CONFLICT",
+      "CORRUPT_STORE",
+      "SNAPSHOT_CHANGED",
+      "EXTERNAL_DATA_MISSING",
+      "RESOURCE_LIMIT_EXCEEDED",
+      "REQUEST_ID_REUSED",
+      "CONFIG_CONFLICT",
+      "RECOVERY_REQUIRED",
+    ],
+  }),
+  /** Queries one transfer operation or lists active/recent transfer operations for view reconnection. */
+  "project.transfer.status": returns<TransferStatusResult>()({
+    params: z.strictObject({
+      operationId: optional(text("operationId")),
+      targetProjectId: optional(text("targetProjectId")),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** Cancels an active transfer operation and triggers bounded cleanup of operation-owned temp files. */
+  "project.transfer.cancel": returns<TransferProgress>()({
+    params: z.strictObject({
+      operationId: requiredText("operationId"),
+    }),
+    errors: ["CANCEL_BLOCKED", "RECOVERY_REQUIRED"],
+  }),
+  /** Retrieves the completed Restore / Export / Verification report for an operation. */
+  "project.transfer.report": returns<RestoreReport>()({
+    params: z.strictObject({
+      operationId: requiredText("operationId"),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
   }),
   "environment.manage": returns<EnvironmentReply>()({
     localOnly: "Local only",

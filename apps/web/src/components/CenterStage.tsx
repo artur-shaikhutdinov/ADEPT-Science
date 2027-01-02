@@ -5,6 +5,7 @@ import {
   Atom,
   CheckCircle2,
   ClipboardList,
+  Download,
   FolderOpen,
   Loader2,
   MessageSquarePlus,
@@ -13,6 +14,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Upload,
   X,
   XCircle,
 } from "lucide-react";
@@ -97,6 +99,8 @@ type Props = {
   onDecideApproval: (approvalId: string, decision: ClientApprovalDecision) => void;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
+  onImportArchive: () => void;
+  onExportArchive: () => void;
   /** Selects an open recent, or reopens a closed one (it must still exist). */
   onOpenRecent: (entry: HostRecentProject) => void;
   onCreateThread: () => void;
@@ -329,6 +333,15 @@ export function CenterStage(props: Props) {
                   <FolderOpen size={14} />
                   <span>{t("rail.openProject")}</span>
                 </button>
+                <button
+                  type="button"
+                  disabled={!props.connected}
+                  onClick={props.onImportArchive}
+                  data-testid="welcome-import-archive"
+                >
+                  <Upload size={14} />
+                  <span>{t("transfer.welcomeImport")}</span>
+                </button>
               </div>
 
               {props.recentProjects.length > 0 && (
@@ -445,6 +458,16 @@ export function CenterStage(props: Props) {
                 </div>
                 <div className="project-tools">
                   <button onClick={props.openImport}>＋ {t("common.importData")}</button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={!props.connected || !props.activeProjectId}
+                    onClick={props.onExportArchive}
+                    data-testid="welcome-export-archive"
+                  >
+                    <Download size={13} />
+                    <span>{t("transfer.welcomeExport")}</span>
+                  </button>
                   <button
                     type="button"
                     className="ghost"

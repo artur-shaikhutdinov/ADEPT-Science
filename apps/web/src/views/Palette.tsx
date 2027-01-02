@@ -8,6 +8,7 @@ import type { WindowCommands } from "../lib/windowCommands.ts";
 import { openData, openProjectId, shownResults, useProjectData } from "../store/projectData.ts";
 import { useProjectList } from "../store/projectList.ts";
 import { readFile } from "../store/projectQueries.ts";
+import { useTransferStore } from "../store/transfer.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 
 const { setDrawerOpen, setInspectorTab, setPaletteOpen, setRightRailOpen, setViewMode } = useAppStore.getState();
@@ -31,6 +32,18 @@ export function Palette({ commands, preferences, openImport }: Props) {
       group: "commands",
       label: t("common.importData"),
       run: openImport,
+    },
+    {
+      id: "export-project-archive",
+      group: "commands",
+      label: t("transfer.paletteExport"),
+      run: () => useTransferStore.getState().openExport(openProjectId()),
+    },
+    {
+      id: "import-project-archive",
+      group: "commands",
+      label: t("transfer.paletteImport"),
+      run: () => useTransferStore.getState().openImport(null),
     },
     {
       id: "open-settings",
