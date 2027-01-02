@@ -22,20 +22,20 @@ def main (args : List String) : IO Unit := do
   let some dir ← IO.getEnv "ADEPT_INPUT_DIR" | throw <| IO.userError "missing input dir"
   initSearchPath (← findSysroot)
   searchPathRef.modify (System.FilePath.mk dir :: ·)
-  let env ← importModules #[{ module := Name.mkSimple "UserProof" }] {}
-  let thm := parseName thmStr
+  let env : Environment ← importModules #[{ module := Name.mkSimple "UserProof" }] {}
+  let thm : Name := parseName thmStr
   match env.find? thm with
   | some (.thmInfo _) =>
-    let (_, st) := ((CollectAxioms.collect thm).run env).run {}
-    let axs := st.axioms.toList.map fun a => Json.str a.toString
-    let out := Json.mkObj [
+    let st : CollectAxioms.State := (((CollectAxioms.collect thm).run env).run {}).2
+    let axs : Array Json := st.axioms.map (fun (a : Name) => Json.str a.toString)
+    let out : Json := Json.mkObj [
       ("isTheorem", Json.bool true),
       ("theorem", Json.str thm.toString),
-      ("axioms", Json.arr axs.toArray)
+      ("axioms", Json.arr axs)
     ]
     IO.println s!"ADEPT_LEAN_AUDIT_{nonce}={out.compress}"
   | _ =>
-    let out := Json.mkObj [
+    let out : Json := Json.mkObj [
       ("isTheorem", Json.bool false),
       ("theorem", Json.str thm.toString),
       ("axioms", Json.arr #[])
@@ -307,10 +307,12 @@ export async function checkLeanFile(
     if (!auditErr) {
       audit = parseLeanOleanAudit(auditRes.stdout.toString("utf8"), opts.theorem, nonce, sorryCount);
     } else {
-      const detail = (auditRes.stderr.toString("utf8") || auditRes.stdout.toString("utf8"))
+      const detail = [auditRes.stderr.toString("utf8"), auditRes.stdout.toString("utf8")]
+        .filter(Boolean)
+        .join("\n")
         .replaceAll(auditDir, "<stage>")
         .replaceAll(opts.stagingRoot, "<host>")
-        .slice(-400);
+        .slice(0, 1200);
       auditFailure = auditErr + (detail ? ": " + detail : "");
     }
   } finally {
